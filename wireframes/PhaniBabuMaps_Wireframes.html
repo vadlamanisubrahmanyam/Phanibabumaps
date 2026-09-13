@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>PhaniBabuMaps — Wireframes</title>
+<style>
+  :root {
+    --primary: #0F5F82;
+    --accent: #0A847A;
+    --gold: #FFCD3C;
+    --bg: #F4F7F8;
+    --ink: #222;
+    --muted: #888;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #E7ECEE;
+    margin: 0;
+    padding: 40px 24px;
+  }
+  h1 { text-align: center; color: var(--primary); margin-bottom: 4px; }
+  p.subtitle { text-align: center; color: var(--muted); margin-top: 0; margin-bottom: 40px; }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 36px;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .frame-col { text-align: center; }
+  .frame-title { font-weight: 700; color: var(--primary); margin-bottom: 10px; }
+  .phone {
+    width: 320px;
+    height: 660px;
+    background: #000;
+    border-radius: 42px;
+    padding: 14px;
+    box-shadow: 0 20px 40px rgba(0,0,0,0.25);
+  }
+  .screen {
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    border-radius: 30px;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  .notch {
+    position: absolute;
+    top: 6px; left: 50%; transform: translateX(-50%);
+    width: 90px; height: 18px; background: #000; border-radius: 10px;
+    z-index: 5;
+  }
+  .status-bar { height: 28px; background: var(--bg); }
+
+  /* ---- Home / Map screen ---- */
+  .header {
+    display: flex; align-items: center; padding: 6px 14px 2px;
+  }
+  .header .title { font-weight: 800; color: var(--primary); font-size: 17px; flex: 1; }
+  .header .link { color: var(--accent); font-size: 12px; font-weight: 700; margin-left: 12px; }
+  .credit { text-align: center; font-size: 8px; color: #aaa; margin-bottom: 4px; }
+  .card {
+    background: #fff; margin: 0 10px 6px; border-radius: 12px; padding: 8px 10px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+  }
+  .input-row { display: flex; align-items: center; padding: 5px 0; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .fake-input {
+    flex: 1; background: #F3F5F6; border-radius: 8px; padding: 7px 9px;
+    font-size: 12px; color: #999;
+  }
+  .mini-btn { background: #EAF3F2; color: var(--accent); font-size: 9px; font-weight: 700;
+    padding: 5px 8px; border-radius: 7px; white-space: nowrap; }
+  .map-area {
+    flex: 1; margin: 0 10px 8px; border-radius: 12px; overflow: hidden;
+    background:
+      linear-gradient(0deg, rgba(0,0,0,0.02) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,0,0,0.02) 1px, transparent 1px),
+      #DCE7E5;
+    background-size: 22px 22px;
+    position: relative;
+  }
+  .route-line {
+    position: absolute; top: 40%; left: 15%; width: 65%; height: 30%;
+    border: 3px dashed var(--accent); border-radius: 50% 10% / 50% 10%;
+    border-left: none; border-bottom: none;
+  }
+  .pin { position: absolute; width: 22px; height: 22px; border-radius: 50% 50% 50% 0;
+    transform: rotate(-45deg); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.3); }
+  .pin.from { background: var(--primary); top: 40%; left: 14%; }
+  .pin.to { background: var(--gold); top: 22%; left: 74%; }
+  .pin.member { background: #D64545; top: 60%; left: 55%; }
+  .bubble {
+    position: absolute; bottom: 44%; left: 50%; transform: translateX(-50%);
+    background: var(--primary); color: #fff; font-size: 9px; font-weight: 700;
+    padding: 4px 10px; border-radius: 12px;
+  }
+  .actions-bar { display: flex; gap: 6px; padding: 8px 10px; background: #fff; align-items: center; }
+  .btn-primary { flex: 1; background: var(--accent); color: #fff; text-align: center;
+    padding: 10px; border-radius: 9px; font-weight: 700; font-size: 12px; }
+  .btn-secondary { background: #EEF3F5; color: var(--primary); padding: 10px 12px;
+    border-radius: 9px; font-weight: 600; font-size: 11px; white-space: nowrap; }
+  .chips { display: flex; gap: 6px; padding: 8px 10px; background: #fff; overflow: hidden; }
+  .chip { background: #EAF3F2; color: var(--accent); font-size: 10px; font-weight: 700;
+    padding: 6px 10px; border-radius: 14px; white-space: nowrap; }
+
+  /* ---- Saved Places screen ---- */
+  .app-header { background: var(--primary); color: #fff; font-weight: 700; font-size: 14px;
+    padding: 10px 14px; }
+  .section-title { color: var(--primary); font-weight: 800; font-size: 13px; margin: 12px 14px 4px; }
+  .hint { color: var(--muted); font-size: 9px; margin: 0 14px 6px; }
+  .place-row { display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 14px; border-bottom: 1px solid #eee; background: #fff; }
+  .place-main .name { font-size: 13px; font-weight: 700; color: var(--ink); }
+  .place-main .addr { font-size: 10px; color: var(--muted); }
+  .remove { font-size: 10px; color: #D64545; font-weight: 700; }
+  .count-badge { color: var(--accent); font-weight: 800; font-size: 12px; }
+
+  /* ---- Sharing screen ---- */
+  .settings-card { background: #F7FAFA; border-radius: 10px; margin: 10px 14px; padding: 12px; }
+  .settings-label { font-size: 12px; font-weight: 700; color: var(--ink); }
+  .settings-help { font-size: 9px; color: var(--muted); margin-top: 3px; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; }
+  .switch { width: 38px; height: 20px; background: var(--accent); border-radius: 12px; position: relative; }
+  .switch::after { content: ''; position: absolute; width: 16px; height: 16px; background: #fff;
+    border-radius: 50%; top: 2px; right: 2px; }
+  .name-input { border-bottom: 2px solid var(--accent); font-size: 12px; padding: 6px 0; margin-top: 6px; color: #555; }
+  .member-row { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid #f0f0f0; background: #fff; }
+  .status-dot { width: 9px; height: 9px; border-radius: 50%; }
+  .member-name { font-size: 12px; font-weight: 700; color: var(--ink); }
+  .member-meta { font-size: 9px; color: var(--muted); }
+  .link-line { font-size: 10px; color: var(--accent); font-weight: 700; margin: 0 14px 14px; }
+
+  .mode-tabs { display: flex; gap: 4px; margin: 8px 10px 0; background: #fff; border-radius: 10px; padding: 4px; }
+  .mode-tab { flex: 1; text-align: center; font-size: 10px; font-weight: 700; color: var(--primary); padding: 6px 0; border-radius: 8px; }
+  .mode-tab.active { background: var(--primary); color: #fff; }
+  .layer-btns { position: absolute; top: 8px; left: 8px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+  .layer-btn { background: #fff; font-size: 9px; font-weight: 700; color: var(--primary); padding: 5px 9px; border-radius: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .layer-btn.active { background: var(--accent); color: #fff; }
+  .annotations { max-width: 320px; margin-top: 14px; text-align: left; }
+  .annotations li { font-size: 11px; color: #555; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+  <h1>PhaniBabuMaps — Wireframes</h1>
+  <p class="subtitle">v1.0 MVP · Developed by Subrahmanyam</p>
+
+  <div class="row">
+
+    <!-- SCREEN 1: HOME / MAP -->
+    <div class="frame-col">
+      <div class="frame-title">1. Home / Map</div>
+      <div class="phone">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="status-bar"></div>
+          <div class="header">
+            <div class="title">PhaniBabuMaps</div>
+            <div class="link">Sharing</div>
+            <div class="link">Places</div>
+          </div>
+          <div class="credit">Developed by Subrahmanyam</div>
+          <div class="card">
+            <div class="input-row">
+              <div class="dot" style="background:var(--primary)"></div>
+              <div class="fake-input">From: Home</div>
+              <div class="mini-btn">USE CURRENT</div>
+            </div>
+            <div class="input-row">
+              <div class="dot" style="background:var(--gold)"></div>
+              <div class="fake-input">To: Grandma's house</div>
+              <div class="mini-btn">SWAP</div>
+            </div>
+          </div>
+          <div class="mode-tabs">
+            <div class="mode-tab">🚶 Walk</div>
+            <div class="mode-tab active">🛵 2-wheeler</div>
+            <div class="mode-tab">🚗 Car</div>
+          </div>
+          <div class="map-area">
+            <div class="layer-btns">
+              <div class="layer-btn">🗺️ Terrain</div>
+              <div class="layer-btn active">🚦 Traffic</div>
+            </div>
+            <div class="route-line"></div>
+            <div class="pin from"></div>
+            <div class="pin to"></div>
+            <div class="pin member"></div>
+            <div class="bubble">6.4 km · 14 min</div>
+          </div>
+          <div class="actions-bar">
+            <div class="btn-primary">Show route</div>
+            <div class="btn-secondary">★ Save place</div>
+          </div>
+          <div class="chips">
+            <div class="chip">Office</div>
+            <div class="chip">Mom's house</div>
+            <div class="chip">Gym</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCREEN 2: SAVED PLACES -->
+    <div class="frame-col">
+      <div class="frame-title">2. Saved Places</div>
+      <div class="phone">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="status-bar"></div>
+          <div class="app-header">‹  Saved Places</div>
+          <div class="section-title">★ Favorite places</div>
+          <div class="place-row">
+            <div class="place-main"><div class="name">Home</div><div class="addr">Jubilee Hills, Hyderabad</div></div>
+            <div class="remove">Remove</div>
+          </div>
+          <div class="place-row">
+            <div class="place-main"><div class="name">Grandma's house</div><div class="addr">Banjara Hills, Hyderabad</div></div>
+            <div class="remove">Remove</div>
+          </div>
+          <div class="place-row">
+            <div class="place-main"><div class="name">Office</div><div class="addr">HITEC City, Hyderabad</div></div>
+            <div class="remove">Remove</div>
+          </div>
+          <div class="section-title" style="margin-top:16px;">Frequent places</div>
+          <div class="hint">Learned automatically from places you search or pin.</div>
+          <div class="place-row">
+            <div class="place-main"><div class="name">Gym</div><div class="addr">Madhapur, Hyderabad</div></div>
+            <div class="count-badge">9×</div>
+          </div>
+          <div class="place-row">
+            <div class="place-main"><div class="name">Kids' school</div><div class="addr">Kondapur, Hyderabad</div></div>
+            <div class="count-badge">7×</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCREEN 3: SHARING SETTINGS -->
+    <div class="frame-col">
+      <div class="frame-title">3. Family Sharing</div>
+      <div class="phone">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="status-bar"></div>
+          <div class="app-header">‹  Family Sharing</div>
+          <div class="settings-card">
+            <div class="settings-label">Your name (shown to family)</div>
+            <div class="name-input">Subrahmanyam</div>
+          </div>
+          <div class="settings-card">
+            <div class="toggle-row">
+              <div>
+                <div class="settings-label">Share my location continuously</div>
+                <div class="settings-help">Sends your location in the background so family can see it live.</div>
+              </div>
+              <div class="switch"></div>
+            </div>
+          </div>
+          <div class="link-line">Sharing keeps stopping on its own? Tap here.</div>
+          <div class="section-title">Family circle members</div>
+          <div class="member-row">
+            <div class="status-dot" style="background:var(--accent)"></div>
+            <div><div class="member-name">Subrahmanyam (you)</div><div class="member-meta">Updated 12s ago</div></div>
+          </div>
+          <div class="member-row">
+            <div class="status-dot" style="background:var(--accent)"></div>
+            <div><div class="member-name">Spouse</div><div class="member-meta">Updated 3m ago</div></div>
+          </div>
+          <div class="member-row">
+            <div class="status-dot" style="background:#bbb"></div>
+            <div><div class="member-name">Parent</div><div class="member-meta">Sharing paused</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="row" style="margin-top:30px;">
+    <ul class="annotations">
+      <li><strong>Home/Map</strong> — From/To fields double as a search box (tap opens address suggestions); "Use current" fills From with GPS location; tapping the map also sets whichever field is active. Frequent-place chips fill the empty field with one tap.</li>
+      <li><strong>Travel mode tabs</strong> — Walk / 2-wheeler / Car, Google-Maps-style; switching modes re-draws the route immediately if one is showing. Car and 2-wheeler share the same free driving route; Walk uses a true pedestrian route when a free OpenRouteService key is configured, otherwise falls back to the driving route and says so in the summary pill.</li>
+      <li><strong>Map layer buttons</strong> — top-left "Terrain" toggles a free OpenTopoMap hillshaded layer; "Traffic" overlays live TomTom congestion coloring when a free TomTom key is configured (otherwise tapping it explains how to add one).</li>
+      <li><strong>Saved Places</strong> — Favorites are explicitly saved (★ Save place) and can be renamed/removed. Frequent places are learned automatically and need no action, with an option to clear the learned list.</li>
+      <li><strong>Family Sharing</strong> — One toggle turns continuous background sharing on/off; the live member list shows who is actively sharing (green dot) vs. paused (grey dot) and how fresh each location is.</li>
+    </ul>
+  </div>
+</body>
+</html>

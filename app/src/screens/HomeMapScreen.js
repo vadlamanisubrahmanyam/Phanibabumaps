@@ -1,0 +1,466 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  FlatList,
+  StyleSheet,
+  ActivityIndicator,
+  Alert,
+  Platform,
+  KeyboardAvoidingView,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import MapWebView from "../components/MapWebView";
+import { searchPlaces, reverseGeocode, getRoute, TRAVEL_MODES } from "../services/geocoding";
+import {
+  addFavorite,
+  getFrequentPlaces,
+  recordPlaceUsage,
+} from "../services/placesStorage";
+import { getCurrentLocationOnce } from "../services/locationSharing";
+import { subscribeToCircleMembers } from "../services/firebase";
+import { TOMTOM_API_KEY } from "../services/mapProvidersConfig";
+
+const FIELD_FROM = "from";
+const FIELD_TO = "to";
+
+const MODE_TABS = [
+  { key: TRAVEL_MODES.WALKING, label: "🚶 Walk" },
+  { key: TRAVEL_MODES.TWO_WHEELER, label: "🛵 2-wheeler" },
+  { key: TRAVEL_MODES.CAR, label: "🚗 Car" },
+];
+
+export default function HomeMapScreen({ navigation }) {
+  const mapRef = useRef(null);
+  const [from, setFrom] = useState(null); // {label,address,lat,lng}
+  const [to, setTo] = useState(null);
+  const [fromText, setFromText] = useState("");
+  const [toText, setToText] = useState("");
+  const [activeField, setActiveField] = useState(null);
+  const [results, setResults] = useState([]);
+  const [searching, setSearching] = useState(false);
+  const [routeInfo, setRouteInfo] = useState(null);
+  const [routing, setRouting] = useState(false);
+  const [frequentPlaces, setFrequentPlaces] = useState([]);
+  const [mapReady, setMapReady] = useState(false);
+  const [travelMode, setTravelMode] = useState(TRAVEL_MODES.CAR);
+  const [baseLayer, setBaseLayer] = useState("Street");
+  const [trafficOn, setTrafficOn] = useState(false);
+
+  const searchTimer = useRef(null);
+
+  useEffect(() => {
+    getFrequentPlaces().then(setFrequentPlaces);
+  }, []);
+
+  // Live family member markers - unsubscribes cleanly on unmount so this
+  // never re-subscribes on every render (a past bug came from listeners
+  // being recreated on every snapshot due to a stale dependency).
+  useEffect(() => {
+    const unsub = subscribeToCircleMembers((members) => {
+      if (!mapRef.current) return;
+      const payload = members
+        .filter((m) => typeof m.lat === "number" && typeof m.lng === "number" && !m.paused)
+        .map((m) => ({ id: m.id, name: m.name, lat: m.lat, lng: m.lng }));
+      mapRef.current.postMessage(JSON.stringify({ type: "syncMembers", members: payload }));
+    });
+    return unsub;
+  }, [mapReady]);
+
+  const runSearch = useCallback((text, field) => {
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    if (!text || text.trim().length < 2) {
+      setResults([]);
+      return;
+    }
+    searchTimer.current = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const found = await searchPlaces(text);
+        setResults(found);
+      } catch (e) {
+        console.warn("search failed", e?.message);
+      } finally {
+        setSearching(false);
+      }
+    }, 450); // debounce so Nominatim isn't hit on every keystroke
+  }, []);
+
+  const onChangeFromText = (text) => {
+    setFromText(text);
+    setActiveField(FIELD_FROM);
+    runSearch(text, FIELD_FROM);
+  };
+  const onChangeToText = (text) => {
+    setToText(text);
+    setActiveField(FIELD_TO);
+    runSearch(text, FIELD_TO);
+  };
+
+  const applyPlace = useCallback(
+    (place, field) => {
+      if (field === FIELD_FROM) {
+        setFrom(place);
+        setFromText(place.label);
+      } else {
+        setTo(place);
+        setToText(place.label);
+      }
+      setResults([]);
+      setActiveField(null);
+      recordPlaceUsage(place).then(() => getFrequentPlaces().then(setFrequentPlaces));
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (mapReady) {
+      mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to }));
+    }
+  }, [from, to, mapReady]);
+
+  const useCurrentLocationAsFrom = async () => {
+    try {
+      const coords = await getCurrentLocationOnce();
+      const place = await reverseGeocode(coords.latitude, coords.longitude).catch(() => ({
+        label: "Current location",
+        address: `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
+        lat: coords.latitude,
+        lng: coords.longitude,
+      }));
+      applyPlace(place, FIELD_FROM);
+      mapRef.current?.postMessage(
+        JSON.stringify({ type: "centerOn", lat: coords.latitude, lng: coords.longitude, zoom: 15 })
+      );
+    } catch (e) {
+      Alert.alert(
+        "Location unavailable",
+        "Couldn't get your current location. Check that location permission is granted and GPS/location is turned on."
+      );
+    }
+  };
+
+  const swapFromTo = () => {
+    const oldFrom = from, oldFromText = fromText;
+    setFrom(to); setFromText(toText);
+    setTo(oldFrom); setToText(oldFromText);
+  };
+
+  const showRoute = async (mode = travelMode) => {
+    if (!from || !to) {
+      Alert.alert("Missing locations", "Pick both a From and a To location first.");
+      return;
+    }
+    setRouting(true);
+    try {
+      const route = await getRoute(from, to, mode);
+      setRouteInfo(route);
+      mapRef.current?.postMessage(JSON.stringify({ type: "setRoute", points: route.points, mode }));
+    } catch (e) {
+      Alert.alert("Routing failed", "Couldn't calculate a route between those points. Please try again.");
+    } finally {
+      setRouting(false);
+    }
+  };
+
+  const onSelectMode = (mode) => {
+    setTravelMode(mode);
+    // If a route is already showing, refresh it immediately for the new mode
+    // (this is how Google Maps' mode tabs behave too).
+    if (routeInfo && from && to) {
+      showRoute(mode);
+    }
+  };
+
+  const toggleBaseLayer = () => {
+    const next = baseLayer === "Street" ? "Terrain" : "Street";
+    setBaseLayer(next);
+    mapRef.current?.postMessage(JSON.stringify({ type: "setBaseLayer", layer: next }));
+  };
+
+  const toggleTraffic = () => {
+    if (!TOMTOM_API_KEY) {
+      Alert.alert(
+        "Live traffic needs a free key",
+        "Add a free TomTom API key to src/services/mapProvidersConfig.js to turn on the live traffic layer. See the README for the 2-minute signup."
+      );
+      return;
+    }
+    const next = !trafficOn;
+    setTrafficOn(next);
+    mapRef.current?.postMessage(JSON.stringify({ type: "setTrafficVisible", visible: next }));
+  };
+
+  const clearRoute = () => {
+    setRouteInfo(null);
+    mapRef.current?.postMessage(JSON.stringify({ type: "clearRoute" }));
+  };
+
+  const saveAsFavorite = async (place) => {
+    if (!place) return;
+    await addFavorite(place);
+    Alert.alert("Saved", `"${place.label}" was added to your favorite places.`);
+  };
+
+  const onMapMessage = (event) => {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data);
+      if (msg.type === "ready") setMapReady(true);
+      if (msg.type === "mapClick" && activeField) {
+        reverseGeocode(msg.lat, msg.lng)
+          .then((place) => applyPlace(place, activeField))
+          .catch(() =>
+            applyPlace(
+              { label: "Pinned location", address: `${msg.lat.toFixed(5)}, ${msg.lng.toFixed(5)}`, lat: msg.lat, lng: msg.lng },
+              activeField
+            )
+          );
+      }
+    } catch (e) {}
+  };
+
+  const renderResults = () => {
+    if (!activeField) return null;
+    if (searching) {
+      return (
+        <View style={styles.resultsBox}>
+          <ActivityIndicator style={{ padding: 12 }} />
+        </View>
+      );
+    }
+    if (results.length === 0) return null;
+    return (
+      <View style={styles.resultsBox}>
+        <FlatList
+          keyboardShouldPersistTaps="handled"
+          data={results}
+          keyExtractor={(item, idx) => `${item.lat},${item.lng},${idx}`}
+          renderItem={({ item }) => (
+            <TouchableOpacity style={styles.resultRow} onPress={() => applyPlace(item, activeField)}>
+              <Text style={styles.resultLabel}>{item.label}</Text>
+              <Text style={styles.resultAddress} numberOfLines={1}>{item.address}</Text>
+            </TouchableOpacity>
+          )}
+        />
+      </View>
+    );
+  };
+
+  return (
+    <SafeAreaView style={styles.container} edges={["top"]}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <View style={styles.header}>
+          <Text style={styles.title}>PhaniBabuMaps</Text>
+          <TouchableOpacity onPress={() => navigation.navigate("Sharing")}>
+            <Text style={styles.headerLink}>Sharing</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => navigation.navigate("SavedPlaces")}>
+            <Text style={styles.headerLink}>Places</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={styles.creditLine}>Developed by Subrahmanyam</Text>
+
+        <View style={styles.inputsCard}>
+          <View style={styles.inputRow}>
+            <View style={[styles.dot, { backgroundColor: "#0F5F82" }]} />
+            <TextInput
+              style={styles.input}
+              placeholder="From"
+              value={fromText}
+              onChangeText={onChangeFromText}
+              onFocus={() => setActiveField(FIELD_FROM)}
+            />
+            <TouchableOpacity style={styles.smallBtn} onPress={useCurrentLocationAsFrom}>
+              <Text style={styles.smallBtnText}>Use current</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={styles.inputRow}>
+            <View style={[styles.dot, { backgroundColor: "#FFCD3C" }]} />
+            <TextInput
+              style={styles.input}
+              placeholder="To"
+              value={toText}
+              onChangeText={onChangeToText}
+              onFocus={() => setActiveField(FIELD_TO)}
+            />
+            <TouchableOpacity style={styles.smallBtn} onPress={swapFromTo}>
+              <Text style={styles.smallBtnText}>Swap</Text>
+            </TouchableOpacity>
+          </View>
+          {renderResults()}
+        </View>
+
+        <View style={styles.modeTabs}>
+          {MODE_TABS.map((tab) => (
+            <TouchableOpacity
+              key={tab.key}
+              style={[styles.modeTab, travelMode === tab.key && styles.modeTabActive]}
+              onPress={() => onSelectMode(tab.key)}
+            >
+              <Text style={[styles.modeTabText, travelMode === tab.key && styles.modeTabTextActive]}>
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </KeyboardAvoidingView>
+
+      <View style={styles.mapWrap}>
+        <MapWebView ref={mapRef} style={{ flex: 1 }} onMessage={onMapMessage} />
+        <View style={styles.layerButtons}>
+          <TouchableOpacity style={styles.layerBtn} onPress={toggleBaseLayer}>
+            <Text style={styles.layerBtnText}>{baseLayer === "Street" ? "🗺️ Terrain" : "🗺️ Street"}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.layerBtn, trafficOn && styles.layerBtnActive]} onPress={toggleTraffic}>
+            <Text style={[styles.layerBtnText, trafficOn && styles.layerBtnTextActive]}>🚦 Traffic</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <View style={styles.actionsBar}>
+        <TouchableOpacity style={styles.primaryBtn} onPress={() => showRoute()} disabled={routing}>
+          {routing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryBtnText}>Show route</Text>}
+        </TouchableOpacity>
+        {routeInfo && (
+          <TouchableOpacity style={styles.secondaryBtn} onPress={clearRoute}>
+            <Text style={styles.secondaryBtnText}>Clear</Text>
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity style={styles.secondaryBtn} onPress={() => saveAsFavorite(to || from)}>
+          <Text style={styles.secondaryBtnText}>★ Save place</Text>
+        </TouchableOpacity>
+      </View>
+
+      {routeInfo && (
+        <View style={styles.routeSummary}>
+          <Text style={styles.routeSummaryText}>
+            {(routeInfo.distanceMeters / 1000).toFixed(1)} km · {Math.round(routeInfo.durationSeconds / 60)} min
+            {routeInfo.approximated ? " · driving-route estimate" : ""}
+          </Text>
+        </View>
+      )}
+
+      {frequentPlaces.length > 0 && !activeField && (
+        <View style={styles.frequentBar}>
+          <FlatList
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            data={frequentPlaces}
+            keyExtractor={(item) => item.id}
+            renderItem={({ item }) => (
+              <TouchableOpacity
+                style={styles.chip}
+                onPress={() => applyPlace(item, to ? FIELD_FROM : FIELD_TO)}
+              >
+                <Text style={styles.chipText} numberOfLines={1}>{item.label}</Text>
+              </TouchableOpacity>
+            )}
+          />
+        </View>
+      )}
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: "#F4F7F8" },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 4,
+  },
+  title: { fontSize: 20, fontWeight: "700", color: "#0F5F82", flex: 1 },
+  headerLink: { color: "#0A847A", fontWeight: "600", marginLeft: 16 },
+  creditLine: { textAlign: "center", fontSize: 10, color: "#aaa", marginBottom: 4 },
+  inputsCard: {
+    backgroundColor: "#fff",
+    marginHorizontal: 12,
+    borderRadius: 14,
+    padding: 10,
+    elevation: 3,
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  inputRow: { flexDirection: "row", alignItems: "center", paddingVertical: 4 },
+  dot: { width: 10, height: 10, borderRadius: 5, marginRight: 8 },
+  input: { flex: 1, fontSize: 15, paddingVertical: 6, color: "#222" },
+  smallBtn: { paddingHorizontal: 8, paddingVertical: 4, backgroundColor: "#EAF3F2", borderRadius: 8 },
+  smallBtnText: { color: "#0A847A", fontSize: 12, fontWeight: "600" },
+  resultsBox: { maxHeight: 220, borderTopWidth: 1, borderTopColor: "#eee", marginTop: 6 },
+  resultRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#f0f0f0" },
+  resultLabel: { fontSize: 14, fontWeight: "600", color: "#222" },
+  resultAddress: { fontSize: 12, color: "#777" },
+  modeTabs: {
+    flexDirection: "row",
+    marginHorizontal: 12,
+    marginTop: 8,
+    backgroundColor: "#fff",
+    borderRadius: 12,
+    padding: 4,
+    elevation: 2,
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  modeTab: { flex: 1, alignItems: "center", paddingVertical: 8, borderRadius: 9 },
+  modeTabActive: { backgroundColor: "#0F5F82" },
+  modeTabText: { fontSize: 12, fontWeight: "700", color: "#0F5F82" },
+  modeTabTextActive: { color: "#fff" },
+  mapWrap: { flex: 1, marginTop: 8, position: "relative" },
+  layerButtons: {
+    position: "absolute",
+    top: 10,
+    left: 10,
+    gap: 6,
+  },
+  layerBtn: {
+    backgroundColor: "#fff",
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 18,
+    elevation: 3,
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  layerBtnActive: { backgroundColor: "#0A847A" },
+  layerBtnText: { fontSize: 11, fontWeight: "700", color: "#0F5F82" },
+  layerBtnTextActive: { color: "#fff" },
+  actionsBar: {
+    flexDirection: "row",
+    padding: 10,
+    gap: 8,
+    backgroundColor: "#fff",
+    alignItems: "center",
+  },
+  primaryBtn: {
+    backgroundColor: "#0A847A",
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+    flex: 1,
+    alignItems: "center",
+  },
+  primaryBtnText: { color: "#fff", fontWeight: "700" },
+  secondaryBtn: {
+    backgroundColor: "#EEF3F5",
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+  },
+  secondaryBtnText: { color: "#0F5F82", fontWeight: "600" },
+  routeSummary: { position: "absolute", bottom: 78, alignSelf: "center", backgroundColor: "#0F5F82", paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20 },
+  routeSummaryText: { color: "#fff", fontWeight: "600", fontSize: 12 },
+  frequentBar: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#fff" },
+  chip: { backgroundColor: "#EAF3F2", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16, marginRight: 8, maxWidth: 160 },
+  chipText: { color: "#0A847A", fontWeight: "600", fontSize: 12 },
+});
