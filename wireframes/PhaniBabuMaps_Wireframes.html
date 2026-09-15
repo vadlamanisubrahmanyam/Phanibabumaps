@@ -8,6 +8,8 @@
     --primary: #0F5F82;
     --accent: #0A847A;
     --gold: #FFCD3C;
+    --purple: #7A3FA0;
+    --red: #D64545;
     --bg: #F4F7F8;
     --ink: #222;
     --muted: #888;
@@ -57,9 +59,7 @@
   .status-bar { height: 28px; background: var(--bg); }
 
   /* ---- Home / Map screen ---- */
-  .header {
-    display: flex; align-items: center; padding: 6px 14px 2px;
-  }
+  .header { display: flex; align-items: center; padding: 6px 14px 2px; }
   .header .title { font-weight: 800; color: var(--primary); font-size: 17px; flex: 1; }
   .header .link { color: var(--accent); font-size: 12px; font-weight: 700; margin-left: 12px; }
   .credit { text-align: center; font-size: 8px; color: #aaa; margin-bottom: 4px; }
@@ -69,14 +69,19 @@
   }
   .input-row { display: flex; align-items: center; padding: 5px 0; gap: 6px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-  .fake-input {
-    flex: 1; background: #F3F5F6; border-radius: 8px; padding: 7px 9px;
-    font-size: 12px; color: #999;
-  }
+  .fake-input { flex: 1; background: #F3F5F6; border-radius: 8px; padding: 7px 9px; font-size: 12px; color: #999; }
   .mini-btn { background: #EAF3F2; color: var(--accent); font-size: 9px; font-weight: 700;
     padding: 5px 8px; border-radius: 7px; white-space: nowrap; }
+  .mode-row { display: flex; gap: 6px; margin: 8px 10px 0; align-items: center; }
+  .mode-tabs { display: flex; gap: 4px; flex: 1; background: #fff; border-radius: 10px; padding: 4px; }
+  .mode-tab { flex: 1; text-align: center; font-size: 10px; font-weight: 700; color: var(--primary); padding: 6px 0; border-radius: 8px; }
+  .mode-tab.active { background: var(--primary); color: #fff; }
+  .tolls-toggle { background: #fff; border-radius: 10px; padding: 5px 8px; text-align: center; }
+  .tolls-toggle .lbl { font-size: 8px; font-weight: 700; color: var(--primary); }
+  .tolls-toggle .switch { width: 26px; height: 14px; margin: 3px auto 0; }
+  .tolls-toggle .switch::after { width: 10px; height: 10px; }
   .map-area {
-    flex: 1; margin: 0 10px 8px; border-radius: 12px; overflow: hidden;
+    flex: 1; margin: 8px 10px 8px; border-radius: 12px; overflow: hidden;
     background:
       linear-gradient(0deg, rgba(0,0,0,0.02) 1px, transparent 1px),
       linear-gradient(90deg, rgba(0,0,0,0.02) 1px, transparent 1px),
@@ -89,28 +94,38 @@
     border: 3px dashed var(--accent); border-radius: 50% 10% / 50% 10%;
     border-left: none; border-bottom: none;
   }
+  .route-line.dim { border-color: #B7BEC2; border-style: dotted; opacity: 0.8; }
   .pin { position: absolute; width: 22px; height: 22px; border-radius: 50% 50% 50% 0;
     transform: rotate(-45deg); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.3); }
   .pin.from { background: var(--primary); top: 40%; left: 14%; }
-  .pin.to { background: var(--gold); top: 22%; left: 74%; }
+  .pin.to { background: var(--purple); top: 22%; left: 74%; }
   .pin.member { background: #D64545; top: 60%; left: 55%; }
+  .mydot { position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #1A73E8;
+    border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(26,115,232,0.28); top: 46%; left: 20%; }
   .bubble {
     position: absolute; bottom: 44%; left: 50%; transform: translateX(-50%);
     background: var(--primary); color: #fff; font-size: 9px; font-weight: 700;
     padding: 4px 10px; border-radius: 12px;
   }
+  .layer-btns { position: absolute; top: 8px; left: 8px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+  .layer-btn { background: #fff; font-size: 9px; font-weight: 700; color: var(--primary); padding: 5px 9px; border-radius: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .layer-btn.active { background: var(--accent); color: #fff; }
+  .locate-btn { position: absolute; bottom: 10px; right: 8px; width: 34px; height: 34px; border-radius: 17px;
+    background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.25); display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .route-options { display: flex; gap: 6px; padding: 6px 10px; overflow: hidden; }
+  .route-card { background: #fff; border-radius: 10px; padding: 6px 9px; min-width: 84px; border: 1.5px solid #EEF3F5; }
+  .route-card.selected { border-color: var(--accent); background: #EAF3F2; }
+  .route-card .lbl { font-size: 9px; font-weight: 800; color: var(--primary); }
+  .route-card.selected .lbl { color: var(--accent); }
+  .route-card .meta { font-size: 8px; color: #555; margin-top: 1px; }
   .actions-bar { display: flex; gap: 6px; padding: 8px 10px; background: #fff; align-items: center; }
   .btn-primary { flex: 1; background: var(--accent); color: #fff; text-align: center;
     padding: 10px; border-radius: 9px; font-weight: 700; font-size: 12px; }
   .btn-secondary { background: #EEF3F5; color: var(--primary); padding: 10px 12px;
     border-radius: 9px; font-weight: 600; font-size: 11px; white-space: nowrap; }
-  .chips { display: flex; gap: 6px; padding: 8px 10px; background: #fff; overflow: hidden; }
-  .chip { background: #EAF3F2; color: var(--accent); font-size: 10px; font-weight: 700;
-    padding: 6px 10px; border-radius: 14px; white-space: nowrap; }
 
   /* ---- Saved Places screen ---- */
-  .app-header { background: var(--primary); color: #fff; font-weight: 700; font-size: 14px;
-    padding: 10px 14px; }
+  .app-header { background: var(--primary); color: #fff; font-weight: 700; font-size: 14px; padding: 10px 14px; }
   .section-title { color: var(--primary); font-weight: 800; font-size: 13px; margin: 12px 14px 4px; }
   .hint { color: var(--muted); font-size: 9px; margin: 0 14px 6px; }
   .place-row { display: flex; align-items: center; justify-content: space-between;
@@ -135,19 +150,42 @@
   .member-meta { font-size: 9px; color: var(--muted); }
   .link-line { font-size: 10px; color: var(--accent); font-weight: 700; margin: 0 14px 14px; }
 
-  .mode-tabs { display: flex; gap: 4px; margin: 8px 10px 0; background: #fff; border-radius: 10px; padding: 4px; }
-  .mode-tab { flex: 1; text-align: center; font-size: 10px; font-weight: 700; color: var(--primary); padding: 6px 0; border-radius: 8px; }
-  .mode-tab.active { background: var(--primary); color: #fff; }
-  .layer-btns { position: absolute; top: 8px; left: 8px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
-  .layer-btn { background: #fff; font-size: 9px; font-weight: 700; color: var(--primary); padding: 5px 9px; border-radius: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
-  .layer-btn.active { background: var(--accent); color: #fff; }
-  .annotations { max-width: 320px; margin-top: 14px; text-align: left; }
+  /* ---- Navigation screen ---- */
+  .nav-banner { background: var(--primary); color: #fff; padding: 14px; }
+  .nav-banner .instr { font-size: 16px; font-weight: 800; line-height: 1.25; }
+  .nav-banner .meta { font-size: 11px; color: #CFE3EA; margin-top: 3px; }
+  .nav-map { flex: 1; position: relative; margin: 0; border-radius: 0;
+    background:
+      linear-gradient(0deg, rgba(0,0,0,0.02) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,0,0,0.02) 1px, transparent 1px),
+      #DCE7E5;
+    background-size: 22px 22px; }
+  .nav-route { position: absolute; top: 30%; left: 18%; width: 55%; height: 45%;
+    border: 4px solid var(--purple); border-left: none; border-bottom: none;
+    border-radius: 50% 10% / 50% 10%; }
+  .nav-me { position: absolute; width: 0; height: 0; border-left: 8px solid transparent;
+    border-right: 8px solid transparent; border-bottom: 18px solid #1A73E8; top: 62%; left: 20%;
+    transform: rotate(25deg); filter: drop-shadow(0 1px 2px rgba(0,0,0,0.4)); }
+  .nav-dest { position: absolute; width: 20px; height: 20px; border-radius: 50% 50% 50% 0;
+    transform: rotate(-45deg); background: var(--purple); border: 2px solid #fff; top: 28%; left: 70%; }
+  .nav-exit { position: absolute; top: 8px; left: 8px; background: #fff; font-size: 9px; font-weight: 800;
+    color: var(--red); padding: 5px 9px; border-radius: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .nav-voice { position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 13px;
+    background: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .nav-routes-btn { position: absolute; bottom: 8px; left: 8px; background: #fff; font-size: 9px; font-weight: 800;
+    color: var(--primary); padding: 5px 9px; border-radius: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.2); }
+  .nav-bottom { background: #fff; padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; }
+  .nav-eta { font-size: 17px; font-weight: 800; color: var(--accent); }
+  .nav-eta-sub { font-size: 10px; color: var(--muted); }
+
+  .annotations { max-width: 640px; margin-top: 14px; text-align: left; }
   .annotations li { font-size: 11px; color: #555; margin-bottom: 4px; }
 </style>
 </head>
 <body>
   <h1>PhaniBabuMaps — Wireframes</h1>
-  <p class="subtitle">v1.0 MVP · Developed by Subrahmanyam</p>
+  <p class="subtitle">Build 3 — routing, navigation, current location, bike/walk map · Developed by Subrahmanyam</p>
 
   <div class="row">
 
@@ -176,38 +214,76 @@
               <div class="mini-btn">SWAP</div>
             </div>
           </div>
-          <div class="mode-tabs">
-            <div class="mode-tab">🚶 Walk</div>
-            <div class="mode-tab active">🛵 2-wheeler</div>
-            <div class="mode-tab">🚗 Car</div>
+          <div class="mode-row">
+            <div class="mode-tabs">
+              <div class="mode-tab">🚶 Walk</div>
+              <div class="mode-tab active">🛵 2-wheeler</div>
+              <div class="mode-tab">🚗 Car</div>
+            </div>
+            <div class="tolls-toggle">
+              <div class="lbl">Avoid tolls</div>
+              <div class="switch"></div>
+            </div>
           </div>
           <div class="map-area">
             <div class="layer-btns">
-              <div class="layer-btn">🗺️ Terrain</div>
-              <div class="layer-btn active">🚦 Traffic</div>
+              <div class="layer-btn active">🚴 Cycle</div>
+              <div class="layer-btn">🚦 Traffic</div>
             </div>
-            <div class="route-line"></div>
+            <div class="route-line dim" style="top:34%; left:15%; width:58%; height:22%;"></div>
+            <div class="route-line" style="border-color: var(--purple);"></div>
             <div class="pin from"></div>
             <div class="pin to"></div>
             <div class="pin member"></div>
-            <div class="bubble">6.4 km · 14 min</div>
+            <div class="bubble">18 min · 6.9 km</div>
+            <div class="locate-btn">📍</div>
+          </div>
+          <div class="route-options">
+            <div class="route-card selected"><div class="lbl">Fastest</div><div class="meta">18 min · 6.9 km</div></div>
+            <div class="route-card"><div class="lbl">No tolls</div><div class="meta">22 min · 7.4 km</div></div>
+            <div class="route-card"><div class="lbl">Alternate 1</div><div class="meta">20 min · 7.1 km</div></div>
           </div>
           <div class="actions-bar">
-            <div class="btn-primary">Show route</div>
-            <div class="btn-secondary">★ Save place</div>
-          </div>
-          <div class="chips">
-            <div class="chip">Office</div>
-            <div class="chip">Mom's house</div>
-            <div class="chip">Gym</div>
+            <div class="btn-primary">🧭 Start navigation</div>
+            <div class="btn-secondary">★ Save</div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- SCREEN 2: SAVED PLACES -->
+    <!-- SCREEN 2: NAVIGATION -->
     <div class="frame-col">
-      <div class="frame-title">2. Saved Places</div>
+      <div class="frame-title">2. Navigation (turn-by-turn)</div>
+      <div class="phone">
+        <div class="screen">
+          <div class="notch"></div>
+          <div class="status-bar" style="background:var(--primary);"></div>
+          <div class="nav-banner">
+            <div class="instr">Turn right onto Road No. 12</div>
+            <div class="meta">in 150 m</div>
+          </div>
+          <div class="nav-map">
+            <div class="nav-exit">✕ Exit</div>
+            <div class="nav-voice">🔊</div>
+            <div class="nav-route"></div>
+            <div class="nav-me"></div>
+            <div class="nav-dest"></div>
+            <div class="nav-routes-btn">🔀 Routes</div>
+          </div>
+          <div class="nav-bottom">
+            <div>
+              <div class="nav-eta">12 min</div>
+              <div class="nav-eta-sub">4.1 km remaining</div>
+            </div>
+            <div class="btn-secondary" style="background:#EAF3F2;color:var(--accent);">Done</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SCREEN 3: SAVED PLACES -->
+    <div class="frame-col">
+      <div class="frame-title">3. Saved Places</div>
       <div class="phone">
         <div class="screen">
           <div class="notch"></div>
@@ -240,9 +316,9 @@
       </div>
     </div>
 
-    <!-- SCREEN 3: SHARING SETTINGS -->
+    <!-- SCREEN 4: SHARING SETTINGS -->
     <div class="frame-col">
-      <div class="frame-title">3. Family Sharing</div>
+      <div class="frame-title">4. Family Sharing</div>
       <div class="phone">
         <div class="screen">
           <div class="notch"></div>
@@ -283,11 +359,13 @@
 
   <div class="row" style="margin-top:30px;">
     <ul class="annotations">
-      <li><strong>Home/Map</strong> — From/To fields double as a search box (tap opens address suggestions); "Use current" fills From with GPS location; tapping the map also sets whichever field is active. Frequent-place chips fill the empty field with one tap.</li>
-      <li><strong>Travel mode tabs</strong> — Walk / 2-wheeler / Car, Google-Maps-style; switching modes re-draws the route immediately if one is showing. Car and 2-wheeler share the same free driving route; Walk uses a true pedestrian route when a free OpenRouteService key is configured, otherwise falls back to the driving route and says so in the summary pill.</li>
-      <li><strong>Map layer buttons</strong> — top-left "Terrain" toggles a free OpenTopoMap hillshaded layer; "Traffic" overlays live TomTom congestion coloring when a free TomTom key is configured (otherwise tapping it explains how to add one).</li>
-      <li><strong>Saved Places</strong> — Favorites are explicitly saved (★ Save place) and can be renamed/removed. Frequent places are learned automatically and need no action, with an option to clear the learned list.</li>
-      <li><strong>Family Sharing</strong> — One toggle turns continuous background sharing on/off; the live member list shows who is actively sharing (green dot) vs. paused (grey dot) and how fresh each location is.</li>
+      <li><strong>Home/Map</strong> — From/To fields double as a search box, proximity-biased toward your current area for better short-query matches; "Use current" fills From with GPS location; the round 📍 button on the map just shows/centers on your current position without touching From/To.</li>
+      <li><strong>Route options</strong> — "Show routes" (relabelled "Start navigation" once a route is chosen) fetches Fastest / No tolls / Alternate cards from the best available provider (TomTom → OpenRouteService → OSRM, automatic fallback so one flaky free service can't fail routing). Tap a card to preview it on the map before starting navigation.</li>
+      <li><strong>Mode tabs + Avoid tolls</strong> — Walk / 2-wheeler / Car; switching modes re-fetches routes immediately if some are already showing. "Avoid tolls" appears for Car/2-wheeler and needs TomTom or OpenRouteService to actually change the route (OSRM has no toll data).</li>
+      <li><strong>Bike/Walk map customization</strong> — 2-wheeler mode auto-switches the base layer to CyclOSM (shows cycle lanes/paths); route lines get mode-specific dash patterns (dotted walk, dash-dot 2-wheeler, solid car) and the destination pin matches the route color, so the map itself looks different per mode, not just the route.</li>
+      <li><strong>Navigation</strong> — Full-screen turn-by-turn: instruction banner, live ETA/remaining distance, your position with a heading arrow, optional spoken instructions (🔊, on-device, free), automatic route recalculation if you go off-route for two consecutive GPS fixes ("Recalculating route…"), mid-navigation alternate-route switching (🔀 Routes), and Exit at any time.</li>
+      <li><strong>Saved Places</strong> — Favorites are explicitly saved (★ Save) and can be renamed/removed. Frequent places are learned automatically and need no action, with an option to clear the learned list.</li>
+      <li><strong>Family Sharing</strong> — One toggle turns continuous background sharing on/off; the live member list shows who is actively sharing (green dot) vs. paused (grey dot) and how fresh each location is. Separate from navigation, which only tracks while the app is open in the foreground.</li>
     </ul>
   </div>
 </body>

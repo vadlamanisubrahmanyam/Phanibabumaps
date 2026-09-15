@@ -7,6 +7,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import HomeMapScreen from "./src/screens/HomeMapScreen";
 import SavedPlacesScreen from "./src/screens/SavedPlacesScreen";
 import SharingSettingsScreen from "./src/screens/SharingSettingsScreen";
+import NavigationScreen from "./src/screens/NavigationScreen";
 import { resumeSharingIfEnabled } from "./src/services/locationSharing";
 
 const Stack = createNativeStackNavigator();
@@ -33,6 +34,11 @@ export default function App() {
             name="Sharing"
             component={SharingSettingsScreen}
             options={{ headerShown: true, title: "Family Sharing" }}
+          />
+          <Stack.Screen
+            name="Navigation"
+            component={NavigationScreen}
+            options={{ headerShown: false, gestureEnabled: false }}
           />
         </Stack.Navigator>
       </NavigationContainer>

@@ -10,10 +10,12 @@ import {
   Alert,
   Platform,
   KeyboardAvoidingView,
+  Switch,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import MapWebView from "../components/MapWebView";
-import { searchPlaces, reverseGeocode, getRoute, TRAVEL_MODES } from "../services/geocoding";
+import { searchPlaces, reverseGeocode, TRAVEL_MODES } from "../services/geocoding";
+import { getRoutes } from "../services/routingProviders";
 import {
   addFavorite,
   getFrequentPlaces,
@@ -32,6 +34,12 @@ const MODE_TABS = [
   { key: TRAVEL_MODES.CAR, label: "🚗 Car" },
 ];
 
+function formatDuration(seconds) {
+  const mins = Math.round(seconds / 60);
+  if (mins < 60) return `${mins} min`;
+  return `${Math.floor(mins / 60)} hr ${mins % 60} min`;
+}
+
 export default function HomeMapScreen({ navigation }) {
   const mapRef = useRef(null);
   const [from, setFrom] = useState(null); // {label,address,lat,lng}
@@ -41,18 +49,27 @@ export default function HomeMapScreen({ navigation }) {
   const [activeField, setActiveField] = useState(null);
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
-  const [routeInfo, setRouteInfo] = useState(null);
+  const [routeOptions, setRouteOptions] = useState([]); // [{id,label,...}]
+  const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [routing, setRouting] = useState(false);
+  const [avoidTolls, setAvoidTolls] = useState(false);
   const [frequentPlaces, setFrequentPlaces] = useState([]);
   const [mapReady, setMapReady] = useState(false);
   const [travelMode, setTravelMode] = useState(TRAVEL_MODES.CAR);
   const [baseLayer, setBaseLayer] = useState("Street");
+  const [layerManuallySet, setLayerManuallySet] = useState(false);
   const [trafficOn, setTrafficOn] = useState(false);
+  const [myLocation, setMyLocation] = useState(null); // for search proximity bias
 
   const searchTimer = useRef(null);
 
   useEffect(() => {
     getFrequentPlaces().then(setFrequentPlaces);
+    // Best-effort, silent: just used to bias search results toward the
+    // user's area. Failure here should never interrupt anything else.
+    getCurrentLocationOnce()
+      .then((c) => setMyLocation({ lat: c.latitude, lng: c.longitude }))
+      .catch(() => {});
   }, []);
 
   // Live family member markers - unsubscribes cleanly on unmount so this
@@ -69,57 +86,59 @@ export default function HomeMapScreen({ navigation }) {
     return unsub;
   }, [mapReady]);
 
-  const runSearch = useCallback((text, field) => {
-    if (searchTimer.current) clearTimeout(searchTimer.current);
-    if (!text || text.trim().length < 2) {
-      setResults([]);
-      return;
-    }
-    searchTimer.current = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const found = await searchPlaces(text);
-        setResults(found);
-      } catch (e) {
-        console.warn("search failed", e?.message);
-      } finally {
-        setSearching(false);
+  const runSearch = useCallback(
+    (text) => {
+      if (searchTimer.current) clearTimeout(searchTimer.current);
+      if (!text || text.trim().length < 2) {
+        setResults([]);
+        return;
       }
-    }, 450); // debounce so Nominatim isn't hit on every keystroke
-  }, []);
+      searchTimer.current = setTimeout(async () => {
+        setSearching(true);
+        try {
+          const found = await searchPlaces(text, { near: myLocation });
+          setResults(found);
+        } catch (e) {
+          console.warn("search failed", e?.message);
+        } finally {
+          setSearching(false);
+        }
+      }, 350); // debounce so Nominatim isn't hit on every keystroke
+    },
+    [myLocation]
+  );
 
   const onChangeFromText = (text) => {
     setFromText(text);
     setActiveField(FIELD_FROM);
-    runSearch(text, FIELD_FROM);
+    runSearch(text);
   };
   const onChangeToText = (text) => {
     setToText(text);
     setActiveField(FIELD_TO);
-    runSearch(text, FIELD_TO);
+    runSearch(text);
   };
 
-  const applyPlace = useCallback(
-    (place, field) => {
-      if (field === FIELD_FROM) {
-        setFrom(place);
-        setFromText(place.label);
-      } else {
-        setTo(place);
-        setToText(place.label);
-      }
-      setResults([]);
-      setActiveField(null);
-      recordPlaceUsage(place).then(() => getFrequentPlaces().then(setFrequentPlaces));
-    },
-    []
-  );
+  const applyPlace = useCallback((place, field) => {
+    if (field === FIELD_FROM) {
+      setFrom(place);
+      setFromText(place.label);
+    } else {
+      setTo(place);
+      setToText(place.label);
+    }
+    setResults([]);
+    setActiveField(null);
+    setRouteOptions([]);
+    setSelectedRouteId(null);
+    recordPlaceUsage(place).then(() => getFrequentPlaces().then(setFrequentPlaces));
+  }, []);
 
   useEffect(() => {
     if (mapReady) {
-      mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to }));
+      mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to, mode: travelMode }));
     }
-  }, [from, to, mapReady]);
+  }, [from, to, mapReady, travelMode]);
 
   const useCurrentLocationAsFrom = async () => {
     try {
@@ -142,43 +161,110 @@ export default function HomeMapScreen({ navigation }) {
     }
   };
 
+  /** Locate-me map button - just shows where you are, doesn't touch From/To. */
+  const showMyLocationOnMap = async () => {
+    try {
+      const coords = await getCurrentLocationOnce();
+      setMyLocation({ lat: coords.latitude, lng: coords.longitude });
+      mapRef.current?.postMessage(
+        JSON.stringify({
+          type: "showMyLocation",
+          lat: coords.latitude,
+          lng: coords.longitude,
+          center: true,
+          zoom: 16,
+        })
+      );
+    } catch (e) {
+      Alert.alert(
+        "Location unavailable",
+        "Couldn't get your current location. Check that location permission is granted and GPS/location is turned on."
+      );
+    }
+  };
+
   const swapFromTo = () => {
     const oldFrom = from, oldFromText = fromText;
     setFrom(to); setFromText(toText);
     setTo(oldFrom); setToText(oldFromText);
+    setRouteOptions([]);
+    setSelectedRouteId(null);
   };
 
-  const showRoute = async (mode = travelMode) => {
-    if (!from || !to) {
-      Alert.alert("Missing locations", "Pick both a From and a To location first.");
-      return;
-    }
-    setRouting(true);
-    try {
-      const route = await getRoute(from, to, mode);
-      setRouteInfo(route);
-      mapRef.current?.postMessage(JSON.stringify({ type: "setRoute", points: route.points, mode }));
-    } catch (e) {
-      Alert.alert("Routing failed", "Couldn't calculate a route between those points. Please try again.");
-    } finally {
-      setRouting(false);
-    }
+  const drawRouteOptions = (routes, selectedId) => {
+    mapRef.current?.postMessage(JSON.stringify({ type: "setRouteOptions", routes, selectedId }));
   };
+
+  const fetchRoutes = useCallback(
+    async (mode = travelMode, tolls = avoidTolls) => {
+      if (!from || !to) {
+        Alert.alert("Missing locations", "Pick both a From and a To location first.");
+        return;
+      }
+      setRouting(true);
+      try {
+        const routes = await getRoutes(from, to, mode, { avoidTolls: tolls });
+        setRouteOptions(routes);
+        const preferred = routes.find((r) => r.label === "Fastest") || routes[0];
+        setSelectedRouteId(preferred.id);
+        drawRouteOptions(routes, preferred.id);
+      } catch (e) {
+        setRouteOptions([]);
+        setSelectedRouteId(null);
+        mapRef.current?.postMessage(JSON.stringify({ type: "clearRouteOptions" }));
+        Alert.alert("Routing failed", e.message || "Couldn't calculate a route. Please try again.");
+      } finally {
+        setRouting(false);
+      }
+    },
+    [from, to, travelMode, avoidTolls]
+  );
 
   const onSelectMode = (mode) => {
     setTravelMode(mode);
-    // If a route is already showing, refresh it immediately for the new mode
-    // (this is how Google Maps' mode tabs behave too).
-    if (routeInfo && from && to) {
-      showRoute(mode);
+    if (routeOptions.length) fetchRoutes(mode, avoidTolls);
+    // Auto-switch to the CyclOSM "Cycle" style for 2-wheeler (shows cycle
+    // lanes/paths, useful lane context) and back to Street when leaving it -
+    // but never override a layer the user picked by hand via the map button.
+    if (!layerManuallySet) {
+      const suggested = mode === TRAVEL_MODES.TWO_WHEELER ? "Cycle" : "Street";
+      if (suggested !== baseLayer) {
+        setBaseLayer(suggested);
+        mapRef.current?.postMessage(JSON.stringify({ type: "setBaseLayer", layer: suggested }));
+      }
     }
   };
 
+  const onToggleAvoidTolls = (value) => {
+    setAvoidTolls(value);
+    if (routeOptions.length) fetchRoutes(travelMode, value);
+  };
+
+  const onSelectRouteOption = (id) => {
+    setSelectedRouteId(id);
+    drawRouteOptions(routeOptions, id);
+  };
+
+  const clearRoutes = () => {
+    setRouteOptions([]);
+    setSelectedRouteId(null);
+    mapRef.current?.postMessage(JSON.stringify({ type: "clearRouteOptions" }));
+  };
+
+  const startNavigation = () => {
+    const route = routeOptions.find((r) => r.id === selectedRouteId);
+    if (!route) return;
+    navigation.navigate("Navigation", { route, destination: to, mode: travelMode });
+  };
+
+  const LAYER_CYCLE = ["Street", "Terrain", "Cycle"];
   const toggleBaseLayer = () => {
-    const next = baseLayer === "Street" ? "Terrain" : "Street";
+    const next = LAYER_CYCLE[(LAYER_CYCLE.indexOf(baseLayer) + 1) % LAYER_CYCLE.length];
     setBaseLayer(next);
+    setLayerManuallySet(true);
     mapRef.current?.postMessage(JSON.stringify({ type: "setBaseLayer", layer: next }));
   };
+  const LAYER_ICON = { Street: "🗺️ Street", Terrain: "⛰️ Terrain", Cycle: "🚴 Cycle" };
 
   const toggleTraffic = () => {
     if (!TOMTOM_API_KEY) {
@@ -191,11 +277,6 @@ export default function HomeMapScreen({ navigation }) {
     const next = !trafficOn;
     setTrafficOn(next);
     mapRef.current?.postMessage(JSON.stringify({ type: "setTrafficVisible", visible: next }));
-  };
-
-  const clearRoute = () => {
-    setRouteInfo(null);
-    mapRef.current?.postMessage(JSON.stringify({ type: "clearRoute" }));
   };
 
   const saveAsFavorite = async (place) => {
@@ -293,18 +374,26 @@ export default function HomeMapScreen({ navigation }) {
           {renderResults()}
         </View>
 
-        <View style={styles.modeTabs}>
-          {MODE_TABS.map((tab) => (
-            <TouchableOpacity
-              key={tab.key}
-              style={[styles.modeTab, travelMode === tab.key && styles.modeTabActive]}
-              onPress={() => onSelectMode(tab.key)}
-            >
-              <Text style={[styles.modeTabText, travelMode === tab.key && styles.modeTabTextActive]}>
-                {tab.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
+        <View style={styles.modeRow}>
+          <View style={styles.modeTabs}>
+            {MODE_TABS.map((tab) => (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.modeTab, travelMode === tab.key && styles.modeTabActive]}
+                onPress={() => onSelectMode(tab.key)}
+              >
+                <Text style={[styles.modeTabText, travelMode === tab.key && styles.modeTabTextActive]}>
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+          {travelMode !== TRAVEL_MODES.WALKING && (
+            <View style={styles.tollsToggle}>
+              <Text style={styles.tollsLabel}>Avoid tolls</Text>
+              <Switch value={avoidTolls} onValueChange={onToggleAvoidTolls} />
+            </View>
+          )}
         </View>
       </KeyboardAvoidingView>
 
@@ -312,38 +401,70 @@ export default function HomeMapScreen({ navigation }) {
         <MapWebView ref={mapRef} style={{ flex: 1 }} onMessage={onMapMessage} />
         <View style={styles.layerButtons}>
           <TouchableOpacity style={styles.layerBtn} onPress={toggleBaseLayer}>
-            <Text style={styles.layerBtnText}>{baseLayer === "Street" ? "🗺️ Terrain" : "🗺️ Street"}</Text>
+            <Text style={styles.layerBtnText}>{LAYER_ICON[baseLayer]}</Text>
           </TouchableOpacity>
           <TouchableOpacity style={[styles.layerBtn, trafficOn && styles.layerBtnActive]} onPress={toggleTraffic}>
             <Text style={[styles.layerBtnText, trafficOn && styles.layerBtnTextActive]}>🚦 Traffic</Text>
           </TouchableOpacity>
         </View>
-      </View>
-
-      <View style={styles.actionsBar}>
-        <TouchableOpacity style={styles.primaryBtn} onPress={() => showRoute()} disabled={routing}>
-          {routing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryBtnText}>Show route</Text>}
-        </TouchableOpacity>
-        {routeInfo && (
-          <TouchableOpacity style={styles.secondaryBtn} onPress={clearRoute}>
-            <Text style={styles.secondaryBtnText}>Clear</Text>
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity style={styles.secondaryBtn} onPress={() => saveAsFavorite(to || from)}>
-          <Text style={styles.secondaryBtnText}>★ Save place</Text>
+        <TouchableOpacity style={styles.locateBtn} onPress={showMyLocationOnMap}>
+          <Text style={styles.locateBtnIcon}>📍</Text>
         </TouchableOpacity>
       </View>
 
-      {routeInfo && (
-        <View style={styles.routeSummary}>
-          <Text style={styles.routeSummaryText}>
-            {(routeInfo.distanceMeters / 1000).toFixed(1)} km · {Math.round(routeInfo.durationSeconds / 60)} min
-            {routeInfo.approximated ? " · driving-route estimate" : ""}
-          </Text>
+      {routeOptions.length > 0 && (
+        <View style={styles.routeOptionsBar}>
+          <FlatList
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            data={routeOptions}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={{ paddingHorizontal: 10 }}
+            renderItem={({ item }) => {
+              const selected = item.id === selectedRouteId;
+              return (
+                <TouchableOpacity
+                  style={[styles.routeCard, selected && styles.routeCardSelected]}
+                  onPress={() => onSelectRouteOption(item.id)}
+                >
+                  <Text style={[styles.routeCardLabel, selected && styles.routeCardLabelSelected]}>
+                    {item.label}
+                  </Text>
+                  <Text style={[styles.routeCardMeta, selected && styles.routeCardMetaSelected]}>
+                    {formatDuration(item.durationSeconds)} · {(item.distanceMeters / 1000).toFixed(1)} km
+                  </Text>
+                  {item.trafficDelaySeconds > 60 && (
+                    <Text style={styles.routeCardDelay}>+{Math.round(item.trafficDelaySeconds / 60)} min traffic</Text>
+                  )}
+                  {item.approximated && <Text style={styles.routeCardNote}>driving-route estimate</Text>}
+                </TouchableOpacity>
+              );
+            }}
+          />
         </View>
       )}
 
-      {frequentPlaces.length > 0 && !activeField && (
+      <View style={styles.actionsBar}>
+        {routeOptions.length === 0 ? (
+          <TouchableOpacity style={styles.primaryBtn} onPress={() => fetchRoutes()} disabled={routing}>
+            {routing ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryBtnText}>Show routes</Text>}
+          </TouchableOpacity>
+        ) : (
+          <>
+            <TouchableOpacity style={styles.primaryBtn} onPress={startNavigation}>
+              <Text style={styles.primaryBtnText}>🧭 Start navigation</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.secondaryBtn} onPress={clearRoutes}>
+              <Text style={styles.secondaryBtnText}>Clear</Text>
+            </TouchableOpacity>
+          </>
+        )}
+        <TouchableOpacity style={styles.secondaryBtn} onPress={() => saveAsFavorite(to || from)}>
+          <Text style={styles.secondaryBtnText}>★ Save</Text>
+        </TouchableOpacity>
+      </View>
+
+      {frequentPlaces.length > 0 && !activeField && routeOptions.length === 0 && (
         <View style={styles.frequentBar}>
           <FlatList
             horizontal
@@ -397,10 +518,10 @@ const styles = StyleSheet.create({
   resultRow: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#f0f0f0" },
   resultLabel: { fontSize: 14, fontWeight: "600", color: "#222" },
   resultAddress: { fontSize: 12, color: "#777" },
+  modeRow: { flexDirection: "row", alignItems: "center", marginHorizontal: 12, marginTop: 8, gap: 8 },
   modeTabs: {
     flexDirection: "row",
-    marginHorizontal: 12,
-    marginTop: 8,
+    flex: 1,
     backgroundColor: "#fff",
     borderRadius: 12,
     padding: 4,
@@ -414,13 +535,10 @@ const styles = StyleSheet.create({
   modeTabActive: { backgroundColor: "#0F5F82" },
   modeTabText: { fontSize: 12, fontWeight: "700", color: "#0F5F82" },
   modeTabTextActive: { color: "#fff" },
+  tollsToggle: { alignItems: "center", backgroundColor: "#fff", borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4 },
+  tollsLabel: { fontSize: 9, fontWeight: "700", color: "#0F5F82" },
   mapWrap: { flex: 1, marginTop: 8, position: "relative" },
-  layerButtons: {
-    position: "absolute",
-    top: 10,
-    left: 10,
-    gap: 6,
-  },
+  layerButtons: { position: "absolute", top: 10, left: 10, gap: 6 },
   layerBtn: {
     backgroundColor: "#fff",
     paddingHorizontal: 10,
@@ -435,6 +553,41 @@ const styles = StyleSheet.create({
   layerBtnActive: { backgroundColor: "#0A847A" },
   layerBtnText: { fontSize: 11, fontWeight: "700", color: "#0F5F82" },
   layerBtnTextActive: { color: "#fff" },
+  locateBtn: {
+    position: "absolute",
+    bottom: 14,
+    right: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#fff",
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  locateBtnIcon: { fontSize: 20 },
+  routeOptionsBar: { backgroundColor: "#F4F7F8", paddingVertical: 8 },
+  routeCard: {
+    backgroundColor: "#fff",
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    marginRight: 8,
+    minWidth: 128,
+    borderWidth: 1.5,
+    borderColor: "#EEF3F5",
+  },
+  routeCardSelected: { borderColor: "#0A847A", backgroundColor: "#EAF3F2" },
+  routeCardLabel: { fontSize: 12, fontWeight: "800", color: "#0F5F82" },
+  routeCardLabelSelected: { color: "#0A847A" },
+  routeCardMeta: { fontSize: 11, color: "#555", marginTop: 2 },
+  routeCardMetaSelected: { color: "#0A847A" },
+  routeCardDelay: { fontSize: 10, color: "#D64545", fontWeight: "700", marginTop: 2 },
+  routeCardNote: { fontSize: 9, color: "#999", marginTop: 2, fontStyle: "italic" },
   actionsBar: {
     flexDirection: "row",
     padding: 10,
@@ -458,8 +611,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   secondaryBtnText: { color: "#0F5F82", fontWeight: "600" },
-  routeSummary: { position: "absolute", bottom: 78, alignSelf: "center", backgroundColor: "#0F5F82", paddingHorizontal: 14, paddingVertical: 6, borderRadius: 20 },
-  routeSummaryText: { color: "#fff", fontWeight: "600", fontSize: 12 },
   frequentBar: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: "#fff" },
   chip: { backgroundColor: "#EAF3F2", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16, marginRight: 8, maxWidth: 160 },
   chipText: { color: "#0A847A", fontWeight: "600", fontSize: 12 },

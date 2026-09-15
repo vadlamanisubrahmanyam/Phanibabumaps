@@ -1,0 +1,342 @@
+import { TOMTOM_API_KEY, ORS_API_KEY } from "./mapProvidersConfig";
+import { TRAVEL_MODES } from "./geocoding";
+
+const OSRM_BASE = "https://router.project-osrm.org";
+const ORS_BASE = "https://api.openrouteservice.org";
+const TOMTOM_BASE = "https://api.tomtom.com/routing/1";
+
+/**
+ * A normalized route option looks like:
+ * {
+ *   id, label,              // e.g. "Fastest", "No tolls", "Alternate 1"
+ *   provider,               // 'tomtom' | 'ors' | 'osrm'
+ *   points,                 // [[lat,lng], ...]
+ *   distanceMeters, durationSeconds,
+ *   durationTypicalSeconds, // no-traffic baseline, TomTom only
+ *   trafficDelaySeconds,    // TomTom only, when traffic adds delay
+ *   tollsKnown,             // whether this provider can say anything about tolls
+ *   avoidsTolls,            // true if this specific route was requested toll-free
+ *   steps: [{ text, distanceMeters, offsetMeters, point }],
+ *   approximated,           // true = walking request served by a driving route
+ * }
+ */
+
+async function fetchJsonWithRetry(url, options, retries = 1) {
+  let lastErr;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } catch (e) {
+      lastErr = e;
+      if (attempt < retries) await new Promise((r) => setTimeout(r, 600));
+    }
+  }
+  throw lastErr;
+}
+
+function haversine([lat1, lng1], [lat2, lng2]) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+// ---------------------------------------------------------------------------
+// TomTom - best option when a free key is configured: real live-traffic ETAs,
+// a genuine motorcycle profile (not an approximation), toll avoidance, and
+// alternative routes, all from one provider.
+// ---------------------------------------------------------------------------
+
+const TOMTOM_TRAVEL_MODE = {
+  [TRAVEL_MODES.CAR]: "car",
+  [TRAVEL_MODES.TWO_WHEELER]: "motorcycle",
+  [TRAVEL_MODES.WALKING]: "pedestrian",
+};
+
+function formatTomTomInstruction(instr) {
+  return instr.message || instr.instruction || "Continue";
+}
+
+async function tomtomRequest(from, to, mode, { avoid } = {}) {
+  const travelMode = TOMTOM_TRAVEL_MODE[mode] || "car";
+  const params = new URLSearchParams({
+    key: TOMTOM_API_KEY,
+    routeType: "fastest",
+    travelMode,
+    maxAlternatives: avoid ? "0" : "1",
+    instructionsType: "text",
+    language: "en-US",
+    computeTravelTimeFor: "all",
+  });
+  if (travelMode === "car" || travelMode === "motorcycle") {
+    params.set("traffic", "true");
+  }
+  if (avoid) params.set("avoid", avoid);
+
+  const url = `${TOMTOM_BASE}/calculateRoute/${from.lat},${from.lng}:${to.lat},${to.lng}/json?${params.toString()}`;
+  const data = await fetchJsonWithRetry(url);
+  if (!data.routes || data.routes.length === 0) throw new Error("No TomTom route found");
+  return data.routes;
+}
+
+function normalizeTomTomRoute(route, label, mode, { avoidsTolls = false } = {}) {
+  const points = route.legs.flatMap((leg) => leg.points.map((p) => [p.latitude, p.longitude]));
+  const steps = (route.guidance?.instructions || []).map((instr) => ({
+    text: formatTomTomInstruction(instr),
+    offsetMeters: instr.routeOffsetInMeters ?? 0,
+    point: instr.point ? [instr.point.latitude, instr.point.longitude] : null,
+  }));
+  return {
+    id: `tomtom-${label}`,
+    label,
+    provider: "tomtom",
+    mode,
+    points,
+    distanceMeters: route.summary.lengthInMeters,
+    durationSeconds: route.summary.travelTimeInSeconds,
+    durationTypicalSeconds: route.summary.noTrafficTravelTimeInSeconds ?? null,
+    trafficDelaySeconds: route.summary.trafficDelayInSeconds ?? 0,
+    tollsKnown: true,
+    avoidsTolls,
+    steps,
+  };
+}
+
+async function getTomTomRoutes(from, to, mode, { avoidTolls } = {}) {
+  const options = [];
+  const plain = await tomtomRequest(from, to, mode);
+  plain.forEach((r, i) =>
+    options.push(normalizeTomTomRoute(r, i === 0 ? "Fastest" : `Alternate ${i}`, mode))
+  );
+  if (avoidTolls && mode !== TRAVEL_MODES.WALKING) {
+    try {
+      const tollFree = await tomtomRequest(from, to, mode, { avoid: "tollRoads" });
+      options.push(normalizeTomTomRoute(tollFree[0], "No tolls", mode, { avoidsTolls: true }));
+    } catch (e) {
+      // Not fatal - the fastest/alternate options above are still valid.
+      console.warn("TomTom toll-free route failed", e?.message);
+    }
+  }
+  return options;
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouteService - second choice: still supports alternatives and toll
+// avoidance for driving, and a real pedestrian profile, but no live traffic
+// and no distinct motorcycle profile (falls back to driving-car, like OSRM).
+// ---------------------------------------------------------------------------
+
+const ORS_PROFILE = {
+  [TRAVEL_MODES.CAR]: "driving-car",
+  [TRAVEL_MODES.TWO_WHEELER]: "driving-car",
+  [TRAVEL_MODES.WALKING]: "foot-walking",
+};
+
+function formatOrsStep(step) {
+  return step.instruction || "Continue";
+}
+
+async function orsRequest(from, to, mode, { avoidTolls, alternatives } = {}) {
+  const profile = ORS_PROFILE[mode] || "driving-car";
+  const body = {
+    coordinates: [
+      [from.lng, from.lat],
+      [to.lng, to.lat],
+    ],
+    instructions: true,
+  };
+  if (alternatives && profile === "driving-car") {
+    body.alternative_routes = { target_count: 2, share_factor: 0.6 };
+  }
+  if (avoidTolls && profile === "driving-car") {
+    body.options = { avoid_features: ["tollways"] };
+  }
+  const url = `${ORS_BASE}/v2/directions/${profile}/geojson`;
+  const data = await fetchJsonWithRetry(url, {
+    method: "POST",
+    headers: { Authorization: ORS_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!data.features || data.features.length === 0) throw new Error("No ORS route found");
+  return data.features;
+}
+
+function normalizeOrsFeature(feature, label, mode, { avoidsTolls = false, approximated = false } = {}) {
+  const points = feature.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  const steps = [];
+  let offset = 0;
+  (feature.properties.segments || []).forEach((seg) => {
+    (seg.steps || []).forEach((step) => {
+      const wpIndex = step.way_points?.[0] ?? 0;
+      steps.push({ text: formatOrsStep(step), offsetMeters: offset, point: points[wpIndex] || null });
+      offset += step.distance;
+    });
+  });
+  return {
+    id: `ors-${label}`,
+    label,
+    provider: "ors",
+    mode,
+    points,
+    distanceMeters: feature.properties.summary.distance,
+    durationSeconds: feature.properties.summary.duration,
+    durationTypicalSeconds: null,
+    trafficDelaySeconds: 0,
+    tollsKnown: mode !== TRAVEL_MODES.WALKING,
+    avoidsTolls,
+    steps,
+    approximated,
+  };
+}
+
+async function getOrsRoutes(from, to, mode, { avoidTolls } = {}) {
+  const options = [];
+  const plain = await orsRequest(from, to, mode, { alternatives: true });
+  plain.forEach((f, i) =>
+    options.push(normalizeOrsFeature(f, i === 0 ? "Fastest" : `Alternate ${i}`, mode))
+  );
+  if (avoidTolls && mode !== TRAVEL_MODES.WALKING) {
+    try {
+      const tollFree = await orsRequest(from, to, mode, { avoidTolls: true });
+      options.push(normalizeOrsFeature(tollFree[0], "No tolls", mode, { avoidsTolls: true }));
+    } catch (e) {
+      console.warn("ORS toll-free route failed", e?.message);
+    }
+  }
+  return options;
+}
+
+// ---------------------------------------------------------------------------
+// OSRM - always-available, keyless baseline. Driving profile only, no toll
+// awareness, no live traffic. Used when no API key is configured, and as the
+// last-resort fallback if TomTom/ORS both fail (e.g. transient outage), so a
+// single flaky provider never fully breaks routing.
+// ---------------------------------------------------------------------------
+
+const MANEUVER_WORDS = {
+  "turn-uturn": "Make a U-turn",
+  "turn-sharp right": "Turn sharp right",
+  "turn-right": "Turn right",
+  "turn-slight right": "Turn slight right",
+  "turn-straight": "Continue straight",
+  "turn-slight left": "Turn slight left",
+  "turn-left": "Turn left",
+  "turn-sharp left": "Turn sharp left",
+  "new name-straight": "Continue",
+  "depart-": "Head out",
+  "arrive-": "You have arrived",
+  "merge-": "Merge",
+  "on ramp-": "Take the ramp",
+  "off ramp-": "Take the exit",
+  "fork-": "Keep to the fork",
+  "end of road-": "At the end of the road, turn",
+  "roundabout-": "At the roundabout, take the exit",
+};
+
+function formatOsrmStep(step) {
+  const key = `${step.maneuver.type}-${step.maneuver.modifier || ""}`;
+  const base = MANEUVER_WORDS[key] || MANEUVER_WORDS[`${step.maneuver.type}-`] || "Continue";
+  return step.name ? `${base} onto ${step.name}` : base;
+}
+
+async function osrmRequest(from, to) {
+  const coords = `${from.lng},${from.lat};${to.lng},${to.lat}`;
+  const url = `${OSRM_BASE}/route/v1/driving/${coords}?alternatives=true&steps=true&geometries=geojson&overview=full`;
+  const data = await fetchJsonWithRetry(url, undefined, 1);
+  if (!data.routes || data.routes.length === 0) throw new Error("No route found");
+  return data.routes;
+}
+
+function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
+  const points = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+  const steps = [];
+  let offset = 0;
+  route.legs.forEach((leg) => {
+    leg.steps.forEach((step) => {
+      steps.push({
+        text: formatOsrmStep(step),
+        offsetMeters: offset,
+        point: step.maneuver.location ? [step.maneuver.location[1], step.maneuver.location[0]] : null,
+      });
+      offset += step.distance;
+    });
+  });
+  return {
+    id: `osrm-${label}`,
+    label,
+    provider: "osrm",
+    mode,
+    points,
+    distanceMeters: route.distance,
+    durationSeconds: route.duration,
+    durationTypicalSeconds: null,
+    trafficDelaySeconds: 0,
+    tollsKnown: false,
+    avoidsTolls: null,
+    steps,
+    approximated,
+  };
+}
+
+async function getOsrmRoutes(from, to, mode) {
+  const approximated = mode === TRAVEL_MODES.WALKING;
+  const routes = await osrmRequest(from, to);
+  return routes.map((r, i) =>
+    normalizeOsrmRoute(r, i === 0 ? "Fastest" : `Alternate ${i}`, mode, { approximated })
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns an array of route options for the requested mode, trying the
+ * most capable configured provider first and automatically falling back
+ * to the next one if a provider errors out or is unreachable - this is
+ * what prevents one flaky free service from making routing "just fail".
+ *
+ *   getRoutes(from, to, 'car', { avoidTolls: true })
+ */
+export async function getRoutes(from, to, mode = TRAVEL_MODES.CAR, { avoidTolls = false } = {}) {
+  const errors = [];
+
+  if (TOMTOM_API_KEY) {
+    try {
+      const routes = await getTomTomRoutes(from, to, mode, { avoidTolls });
+      if (routes.length) return routes;
+    } catch (e) {
+      errors.push(`TomTom: ${e.message}`);
+    }
+  }
+
+  if (ORS_API_KEY) {
+    try {
+      const routes = await getOrsRoutes(from, to, mode, { avoidTolls });
+      if (routes.length) return routes;
+    } catch (e) {
+      errors.push(`OpenRouteService: ${e.message}`);
+    }
+  }
+
+  try {
+    const routes = await getOsrmRoutes(from, to, mode);
+    if (routes.length) return routes;
+  } catch (e) {
+    errors.push(`OSRM: ${e.message}`);
+  }
+
+  throw new Error(
+    `Couldn't calculate a route right now (${errors.join("; ") || "no route found"}). Check your connection and try again.`
+  );
+}
+
+export function estimateHaversineMeters(from, to) {
+  return haversine([from.lat, from.lng], [to.lat, to.lng]);
+}

@@ -1,11 +1,13 @@
 # PhaniBabuMaps
 
-A personal, free-tier family maps app: pick a From/To, see a route, save
-favorite and frequently-used places, and continuously share your live
-location with your family circle. Built with Expo (React Native) + OpenStreetMap
-+ Firebase Firestore free tier. No paid services, no Play Store account, no
-Apple Developer account — sideloaded via ADB, same approach as the rest of
-this portfolio (FamilyCircle, SpamGuard, CallVault).
+A personal, free-tier family maps app: pick a From/To, choose Walk / 2-wheeler
+/ Car, compare route options (fastest, no-toll, alternates), start turn-by-
+turn navigation with voice guidance and auto-recalculation, save places, and
+continuously share live location with your family circle. Built with Expo
+(React Native) + OpenStreetMap + Firebase Firestore free tier. No paid
+services, no Play Store account, no Apple Developer account — sideloaded via
+ADB, same approach as the rest of this portfolio (FamilyCircle, SpamGuard,
+CallVault).
 
 *Developed by Subrahmanyam.*
 
@@ -16,23 +18,26 @@ this portfolio (FamilyCircle, SpamGuard, CallVault).
 ```
 .github/workflows/build-apk.yml   CI: builds a signed release APK on every push to main
 app/                               Expo app source
-  App.js                          Navigation root
+  App.js                          Navigation root (Home, SavedPlaces, Sharing, Navigation)
   app.json                        Expo config (name, icons, permissions, plugins)
   plugins/
     withLocationForegroundService.js   Pins Kotlin/compileSdk versions + boot/foreground-service permissions
     withReleaseSigning.js              Wires the committed keystore into the release build
   src/
     screens/
-      HomeMapScreen.js            Map, From/To inputs, current-location button, route, save place
+      HomeMapScreen.js            Map, From/To, mode tabs, route options, current-location button
+      NavigationScreen.js         Turn-by-turn navigation: instructions, ETA, auto-reroute, voice, exit
       SavedPlacesScreen.js        Favorite + frequent places management
       SharingSettingsScreen.js    Continuous location sharing on/off, family member list
     components/
-      MapWebView.js               Leaflet/OpenStreetMap map rendered in a WebView
+      MapWebView.js               Leaflet map: Street/Terrain/Cycle layers, live traffic, "you are here"
     services/
-      geocoding.js                Free search/routing + travel-mode-aware directions (Walk/2-wheeler/Car)
+      geocoding.js                Free, proximity-biased address search + reverse geocode (Nominatim)
+      routingProviders.js         Multi-provider routing with automatic fallback (TomTom -> OpenRouteService -> OSRM)
+      navUtils.js                 Off-route detection / route-progress geometry helpers
       placesStorage.js            AsyncStorage-backed favorites + auto-learned frequent places
       firebase.js / firebaseConfig.js   Firestore-based family location sharing
-      mapProvidersConfig.js       Optional free API keys for live traffic (TomTom) + walking directions (OpenRouteService)
+      mapProvidersConfig.js       Optional free API keys (TomTom, OpenRouteService)
       locationSharing.js          Background location task (expo-location + expo-task-manager)
   android-keystore/release.keystore   Self-signed keystore committed to the repo (see below)
 wireframes/PhaniBabuMaps_Wireframes.html   Static visual wireframe of all screens
@@ -53,23 +58,24 @@ PhaniBabuMaps_Design_Document.docx         Full design document (Word)
 5. Optionally change `CIRCLE_ID` in that same file to any string you like —
    every family member's install must use the **same** value.
 
-### 2.2 Optional: free keys for traffic + true walking directions
-Everything else in the app (map tiles, terrain, search, driving/2-wheeler
-routing) works with **zero signup**. Two Google-Maps-style extras need a
-free API key because no keyless equivalent exists anywhere:
+### 2.2 Strongly recommended: free routing keys (fixes "routing failed")
+If you saw a "routing failed" error, it's almost always the free public OSRM
+demo server having a bad moment — it's a shared, best-effort community
+server with no uptime guarantee. Configuring **either key below** fixes this,
+because the app then tries that provider first and only falls back to OSRM
+if it's unreachable:
 
 | Feature | Provider | Get a free key |
 |---|---|---|
-| Live traffic overlay | TomTom (free tier: 2,500 tile requests/day, no card) | https://developer.tomtom.com |
-| True walking directions (footpaths, not roads) | OpenRouteService (free tier: 2,000 requests/day, no card) | https://openrouteservice.org/dev |
+| Robust routing, live-traffic ETAs, real 2-wheeler profile, tolls, alternates | TomTom (free tier: 2,500 requests/day, no card) | https://developer.tomtom.com |
+| Backup routing provider, real walking directions, tolls, alternates | OpenRouteService (free tier: 2,000 requests/day, no card) | https://openrouteservice.org/dev |
 
-Paste either or both into `app/src/services/mapProvidersConfig.js`. Leave
-either blank and the app degrades gracefully:
-- No TomTom key → the "Traffic" map button explains how to add one instead
-  of silently doing nothing.
-- No OpenRouteService key → Walking mode shows the driving route instead,
-  clearly labelled "driving-route estimate" in the summary pill, rather than
-  pretending it's a real pedestrian route.
+Paste either or both into `app/src/services/mapProvidersConfig.js`.
+**Configuring both is the most robust setup**: routing tries TomTom, then
+OpenRouteService, then OSRM — a single provider having an outage no longer
+means routing just fails. Leave both blank and the app still works using
+OSRM alone, just with less reliability and no live traffic/real 2-wheeler
+profile/toll awareness.
 
 ### 2.3 Keystore (already done for you)
 A release keystore is already generated and committed at
@@ -100,8 +106,9 @@ adb install -r PhaniBabuMaps.apk
 
 On first launch the app asks for:
 - **Location — "Allow all the time"** (needed for continuous background
-  sharing; the app still works for one-off route-planning if you only grant
-  "While using the app", but continuous sharing needs the "always" grant).
+  sharing; one-off route planning and navigation still work with just
+  "While using the app", but continuous family sharing needs the "always"
+  grant).
 - **Notifications** (Android 13+ only) — needed to show the "sharing your
   location" ongoing notification required by Android's foreground-service
   rules.
@@ -114,37 +121,82 @@ aggressively kill background apps regardless of what the OS APIs say. This
 is the same device-level issue already seen with FamilyCircle, not a bug in
 this app. The Sharing screen has a "Sharing keeps stopping?" link that opens
 your phone's app battery settings — set PhaniBabuMaps to "No restrictions" /
-disable battery optimization for it.
+disable battery optimization for it. The same applies while actively
+navigating — keep the app in the foreground/screen on for turn-by-turn to
+keep tracking (see §6).
 
-## 5. Free-tier services used (by design)
+## 5. What's new: routing, navigation, current location, bike/walk map
+
+- **Current-location button** — a round button floats on the map itself
+  (bottom-right, like Google Maps) that centers on and marks where you are
+  right now with a distinct blue dot, without touching your From/To fields.
+  (The existing "Use current" button on the From field still exists too, for
+  starting a route from where you are.)
+- **Robust multi-provider routing** — "Show routes" now tries TomTom, then
+  OpenRouteService, then OSRM, automatically, and retries once on a
+  transient network error before giving up. This is the fix for "routing
+  failed": one flaky free provider no longer breaks route planning.
+- **Route options: Fastest / No tolls / Alternate** — shown as cards under
+  the map; tap one to preview it, then start navigation on whichever you
+  picked. "Avoid tolls" is a toggle next to the mode tabs (car/2-wheeler
+  only). Toll avoidance and alternates need TomTom or OpenRouteService —
+  with neither configured, OSRM still returns alternates but has no concept
+  of tolls, so the toggle has no effect (documented, not hidden).
+- **Turn-by-turn navigation** — "Start navigation" opens a full-screen guided
+  view: next-instruction banner, live ETA/remaining distance, your position
+  following on the map, and optional spoken instructions (on-device, via
+  `expo-speech` — free, no key, no internet needed for the voice itself).
+  **Auto-recalculation**: if you drift off the selected route (checked every
+  GPS fix), the app automatically fetches a fresh route from your new
+  position after two consecutive off-route readings (to ignore normal GPS
+  jitter) and keeps going — shown with a "Recalculating route..." banner.
+  You can also switch between the alternate routes mid-navigation via the
+  "Routes" button. Tap "Exit" any time to stop and return home.
+- **Bike & walking map customization** — 2-wheeler mode auto-switches the
+  map to **CyclOSM**, a free OpenStreetMap-based style that renders cycle
+  lanes/paths more clearly (handy lane context even though full motorcycle
+  routing isn't free everywhere — see below); walking and 2-wheeler routes
+  are drawn with distinct dash patterns (dotted for walk, dash-dot for
+  2-wheeler, solid for car) instead of all looking the same; and the
+  destination pin picks up the selected mode's color. You can still
+  manually cycle Street -> Terrain -> Cycle with the map's layer button at
+  any time — a manual pick always wins over the automatic suggestion.
+
+## 6. Free-tier services used (by design)
 
 | Need | Service used | Why it's free |
 |---|---|---|
 | Map tiles (Street) | OpenStreetMap | Free, no API key |
 | Map tiles (Terrain) | OpenTopoMap | Free, no API key — hillshading + contour lines, like Google's Terrain layer |
-| Address search / reverse geocoding | Nominatim (OSM) | Free public instance, fair-use rate limits — fine for personal/family volume |
-| Turn-by-turn route line (Car / 2-wheeler) | OSRM public demo server | Free, keyless — same fair-use caveat; no separate motorbike profile exists for free, so 2-wheeler shares the driving route |
-| Turn-by-turn route line (Walking) | OpenRouteService | Free tier, needs a one-time free signup — real pedestrian routing (footpaths, no one-way restrictions); falls back to the driving route if no key is configured |
-| Live traffic overlay | TomTom | Free tier, needs a one-time free signup — no keyless live-traffic source exists anywhere; the overlay simply doesn't appear if no key is configured |
+| Map tiles (Cycle) | CyclOSM | Free, no API key — cycle lanes/paths rendered clearly, auto-used for 2-wheeler mode |
+| Address search / reverse geocoding | Nominatim (OSM) | Free, proximity-biased toward your area for better short-query results |
+| Routing (primary) | TomTom | Free tier, one-time signup — live traffic ETAs, real motorcycle profile, tolls, alternates, turn-by-turn guidance text |
+| Routing (fallback) | OpenRouteService | Free tier, one-time signup — alternates, toll avoidance, real walking profile |
+| Routing (baseline) | OSRM public demo server | Free, keyless, always available — used when no key is configured or as the last-resort fallback |
+| Live traffic overlay | TomTom | Same key as routing above; overlay simply doesn't appear if not configured |
+| Voice guidance | `expo-speech` (on-device TTS) | Fully free, no key, works offline |
 | Live location sharing | Firebase Firestore (Spark/free tier) | Generous free quota, no billing account required |
 | Local saved places | AsyncStorage on-device | No server needed |
 
-If usage ever grows past personal/family scale, the design document notes
-self-hosting Nominatim/OSRM as the natural next step — no code changes
-needed beyond swapping the base URLs in `app/src/services/geocoding.js`.
-
-## 6. Known limitations of this MVP (see design doc §10 for the full list)
+## 7. Known limitations of this build (see design doc for the full list)
 
 - No authentication — anyone with the `CIRCLE_ID` string and the APK can
   join the circle. Fine for a private family install; a real invite-code
   system is a phase 2 item.
-- "2-wheeler" mode reuses the Car driving route (no free motorbike-specific
-  routing profile exists) — the road path is realistic, but travel-time is a
-  car-speed estimate, not a two-wheeler-speed one.
-- Walking mode needs a free OpenRouteService key for a true pedestrian
-  route; without one it falls back to (and clearly labels) the driving route.
-- Live traffic needs a free TomTom key; without one the Traffic button
-  explains how to add it instead of showing an overlay.
+- "2-wheeler" mode gets a **real** motorcycle routing profile only when a
+  TomTom key is configured; otherwise it shares the car driving route (road
+  path realistic, travel-time is a car-speed estimate) since OSRM/ORS have
+  no free motorbike profile.
+- Turn-by-turn navigation tracks your position only while the app is open
+  and in the foreground (screen on) — like most free/offline nav tools, it
+  does not continue guidance if you lock the phone or switch apps. Family
+  location sharing (Sharing screen) is separate and does work in the
+  background; navigation intentionally is not merged into that background
+  task to avoid a much heavier battery/permissions footprint for a feature
+  you use for minutes at a time, not all day.
+- Off-route detection uses a fixed distance threshold per mode rather than
+  a full map-matching algorithm — very occasionally it may reroute a beat
+  early/late on complex multi-lane roads.
 - Frequent places are learned per-device only (not synced across family
   members' phones).
 - Tested on a Nokia 8 (Android 9) and a Samsung S24 (Android 16).
