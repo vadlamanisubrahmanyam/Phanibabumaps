@@ -19,7 +19,10 @@ function buildHtml(tomtomKey) {
   <div id="map"></div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const map = L.map('map', { zoomControl: true }).setView([17.385, 78.4867], 12);
+    // Zoom control moved to bottom-left (Leaflet's default top-left spot
+    // collides with the Exit button on the full-screen Navigation view).
+    const map = L.map('map', { zoomControl: false }).setView([17.385, 78.4867], 12);
+    L.control.zoom({ position: 'bottomleft' }).addTo(map);
 
     const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
@@ -191,6 +194,13 @@ function buildHtml(tomtomKey) {
       post({ type: 'mapClick', lat: e.latlng.lat, lng: e.latlng.lng });
     });
 
+    // Lets a screen (mainly Navigation) know the user dragged the map away
+    // from the "follow my location" view, so it can show a Recenter button
+    // instead of fighting the user's pan on every GPS tick.
+    map.on('dragstart', function() {
+      post({ type: 'userPanned' });
+    });
+
     document.addEventListener('message', handleMessage); // Android
     window.addEventListener('message', handleMessage);   // iOS/dev
 
@@ -230,6 +240,12 @@ function buildHtml(tomtomKey) {
  *   { type: 'setBaseLayer', layer: 'Street' | 'Terrain' | 'Cycle' }
  *   { type: 'setTrafficVisible', visible }
  *   { type: 'showMyLocation', lat, lng, heading?, center?, zoom? }  - "you are here" dot/arrow
+ *
+ * It also SENDS messages up via onMessage, notably:
+ *   { type: 'ready', hasTraffic }
+ *   { type: 'mapClick', lat, lng }
+ *   { type: 'userPanned' }   - user dragged the map (e.g. stop auto-following in navigation)
+ *   { type: 'trafficUnavailable' }
  */
 const MapWebView = forwardRef(function MapWebView({ onMessage, style }, ref) {
   const source = useMemo(() => ({ html: buildHtml(TOMTOM_API_KEY) }), []);

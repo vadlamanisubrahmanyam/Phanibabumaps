@@ -127,6 +127,43 @@ keep tracking (see §6).
 
 ## 5. What's new: routing, navigation, current location, bike/walk map
 
+### Reset button
+A "✕ Reset From/To" link appears above the From/To fields whenever either
+has a value — clears both fields, drops any route options, and clears the
+pins/route off the map, without touching your selected travel mode or toll
+preference.
+
+### Navigation polish (latest)
+- **Screen stays on during navigation** — the phone won't auto-lock while
+  the Navigation screen is open (`expo-keep-awake`), and reverts to normal
+  behavior the moment you exit.
+- **Compass** — a small always-on compass badge (top-right) shows which way
+  is north relative to your current heading, the same idea as Google's
+  navigation compass.
+- **Recenter button** — pan the map to look around and a 🎯 button appears
+  (bottom-right) to snap back to following your live position; until you
+  tap it, the map won't fight your manual pan on every GPS update.
+- **Fixed overlapping controls** — the map's zoom +/- control now sits
+  bottom-left (it used to collide with Exit at top-left); Voice and the
+  compass are now stacked one above the other below the map's own
+  Street/Terrain/Cycle layer switcher (top-right) instead of overlapping it.
+- **Live traffic shown by default while navigating** — if a TomTom key is
+  configured, the traffic-flow overlay switches on automatically for the
+  Navigation screen (no manual toggle needed), and a "+N min traffic" note
+  appears in the instruction banner when the current route has a
+  meaningful delay.
+- **More route options** — TomTom now requests up to 2 alternates (3 routes
+  total) and OpenRouteService up to 3, instead of 1; OSRM's baseline still
+  returns whatever alternates it has, which can be as few as one on short
+  or simple routes — a free-tier limitation, not a bug.
+- **More realistic ETAs from the keyless providers** — OSRM and
+  OpenRouteService compute "free-flow" time from road speed limits with no
+  live-traffic signal at all, which reads as noticeably optimistic in real
+  Indian city traffic. Their car/2-wheeler durations are now scaled by a
+  documented heuristic (×1.3 car, ×1.15 2-wheeler) to track real-world
+  experience more closely. TomTom's duration is left untouched since, with
+  `traffic=true`, it's already live-traffic-based rather than an estimate.
+
 - **Current-location button** — a round button floats on the map itself
   (bottom-right, like Google Maps) that centers on and marks where you are
   right now with a distinct blue dot, without touching your From/To fields.

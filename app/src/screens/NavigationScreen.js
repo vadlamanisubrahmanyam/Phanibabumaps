@@ -11,6 +11,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Location from "expo-location";
 import * as Speech from "expo-speech";
+import { useKeepAwake } from "expo-keep-awake";
 import MapWebView from "../components/MapWebView";
 import { getRoutes } from "../services/routingProviders";
 import { nearestPointOnRoute, totalRouteLengthMeters } from "../services/navUtils";
@@ -31,6 +32,11 @@ function formatDistance(meters) {
 }
 
 export default function NavigationScreen({ route, navigation }) {
+  // Keeps the screen from auto-locking for as long as this screen is
+  // mounted - navigation is useless if the phone sleeps mid-turn. Turns
+  // itself back off automatically when the user leaves this screen.
+  useKeepAwake();
+
   const { destination, mode } = route.params;
   const [routes, setRoutes] = useState(route.params.routes || []);
   const [activeRoute, setActiveRoute] = useState(
@@ -43,6 +49,9 @@ export default function NavigationScreen({ route, navigation }) {
   const [voiceOn, setVoiceOn] = useState(true);
   const [showAlternates, setShowAlternates] = useState(false);
   const [arrived, setArrived] = useState(false);
+  const [heading, setHeading] = useState(0);
+  const [following, setFollowing] = useState(true); // map auto-recenters on your position
+  const [trafficLayerOn, setTrafficLayerOn] = useState(false);
 
   const mapRef = useRef(null);
   const mapReadyRef = useRef(false);
@@ -50,12 +59,12 @@ export default function NavigationScreen({ route, navigation }) {
   const offRouteStrikesRef = useRef(0);
   const lastAnnouncedStepRef = useRef(-1);
   const totalMetersRef = useRef(totalRouteLengthMeters(activeRoute?.points || []));
-  const lastHeadingRef = useRef(0);
+  const lastPositionRef = useRef(null);
 
   const drawActiveRoute = useCallback((r) => {
     if (!mapReadyRef.current || !r) return;
     mapRef.current?.postMessage(JSON.stringify({ type: "setRoute", points: r.points, mode }));
-    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: destination }));
+    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: destination, mode }));
   }, [mode, destination]);
 
   useEffect(() => {
@@ -99,16 +108,17 @@ export default function NavigationScreen({ route, navigation }) {
   const onPositionUpdate = useCallback(
     (loc) => {
       const current = [loc.coords.latitude, loc.coords.longitude];
-      if (loc.coords.heading != null && loc.coords.heading >= 0) {
-        lastHeadingRef.current = loc.coords.heading;
-      }
+      lastPositionRef.current = current;
+      const hdg = loc.coords.heading != null && loc.coords.heading >= 0 ? loc.coords.heading : null;
+      if (hdg != null) setHeading(hdg);
+
       mapRef.current?.postMessage(
         JSON.stringify({
           type: "showMyLocation",
           lat: current[0],
           lng: current[1],
-          heading: lastHeadingRef.current,
-          center: true,
+          heading: hdg,
+          center: following,
           zoom: 17,
         })
       );
@@ -154,8 +164,19 @@ export default function NavigationScreen({ route, navigation }) {
         }
       }
     },
-    [activeRoute, arrived, destination, mode, recalculateFrom, speak, stepIndex]
+    [activeRoute, arrived, destination, following, mode, recalculateFrom, speak, stepIndex]
   );
+
+  // watchPositionAsync is started ONCE (mount only) below, so its callback
+  // closure would otherwise go stale as activeRoute/following/etc change
+  // (e.g. after an auto-reroute, off-route checks would keep comparing
+  // against the OLD route). Routing every GPS fix through a ref that always
+  // points at the latest onPositionUpdate avoids that without having to
+  // restart the location subscription on every state change.
+  const onPositionUpdateRef = useRef(onPositionUpdate);
+  useEffect(() => {
+    onPositionUpdateRef.current = onPositionUpdate;
+  }, [onPositionUpdate]);
 
   useEffect(() => {
     let sub;
@@ -169,7 +190,7 @@ export default function NavigationScreen({ route, navigation }) {
       }
       sub = await Location.watchPositionAsync(
         { accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 8 },
-        onPositionUpdate
+        (loc) => onPositionUpdateRef.current(loc)
       );
       watchRef.current = sub;
     })();
@@ -177,8 +198,7 @@ export default function NavigationScreen({ route, navigation }) {
       watchRef.current?.remove?.();
       Speech.stop();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [navigation]);
 
   const onMapMessage = (event) => {
     try {
@@ -186,8 +206,34 @@ export default function NavigationScreen({ route, navigation }) {
       if (msg.type === "ready") {
         mapReadyRef.current = true;
         drawActiveRoute(activeRoute);
+        // Show live traffic coloring right on the route by default while
+        // navigating, whenever a free TomTom key makes it available - this
+        // is the "overlay live traffic on the map" ask; it's just the map's
+        // existing traffic layer, switched on automatically for this screen
+        // instead of requiring a manual toggle.
+        if (msg.hasTraffic) {
+          mapRef.current?.postMessage(JSON.stringify({ type: "setTrafficVisible", visible: true }));
+          setTrafficLayerOn(true);
+        }
       }
+      if (msg.type === "userPanned") setFollowing(false);
     } catch (e) {}
+  };
+
+  const recenter = () => {
+    setFollowing(true);
+    if (lastPositionRef.current) {
+      mapRef.current?.postMessage(
+        JSON.stringify({
+          type: "showMyLocation",
+          lat: lastPositionRef.current[0],
+          lng: lastPositionRef.current[1],
+          heading,
+          center: true,
+          zoom: 17,
+        })
+      );
+    }
   };
 
   const exitNavigation = () => {
@@ -198,6 +244,7 @@ export default function NavigationScreen({ route, navigation }) {
 
   const currentStep = activeRoute?.steps?.[stepIndex];
   const traveledSoFar = activeRoute ? activeRoute.distanceMeters - remainingMeters : 0;
+  const trafficDelayMin = activeRoute?.trafficDelaySeconds > 60 ? Math.round(activeRoute.trafficDelaySeconds / 60) : 0;
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
@@ -214,27 +261,53 @@ export default function NavigationScreen({ route, navigation }) {
             <Text style={styles.instructionText} numberOfLines={2}>
               {currentStep ? currentStep.text : "Head toward your destination"}
             </Text>
-            {currentStep && (
-              <Text style={styles.instructionMeta}>
-                in {formatDistance(Math.max(0, currentStep.offsetMeters - traveledSoFar))}
-              </Text>
-            )}
+            <View style={styles.instructionMetaRow}>
+              {currentStep && (
+                <Text style={styles.instructionMeta}>
+                  in {formatDistance(Math.max(0, currentStep.offsetMeters - traveledSoFar))}
+                </Text>
+              )}
+              {trafficDelayMin > 0 && (
+                <Text style={styles.trafficNote}>🚦 +{trafficDelayMin} min traffic</Text>
+              )}
+            </View>
           </>
         )}
       </View>
 
       <View style={styles.mapWrap}>
         <MapWebView ref={mapRef} style={{ flex: 1 }} onMessage={onMapMessage} />
+
         <TouchableOpacity style={styles.exitBtn} onPress={exitNavigation}>
           <Text style={styles.exitBtnText}>✕ Exit</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.voiceBtn} onPress={() => setVoiceOn((v) => !v)}>
-          <Text style={styles.voiceBtnText}>{voiceOn ? "🔊" : "🔇"}</Text>
         </TouchableOpacity>
         {routes.length > 1 && (
           <TouchableOpacity style={styles.altBtn} onPress={() => setShowAlternates((s) => !s)}>
             <Text style={styles.altBtnText}>🔀 Routes</Text>
           </TouchableOpacity>
+        )}
+
+        {/* Right-side stack, positioned below the map's own Street/Terrain/
+            Cycle layer control (top-right, drawn inside the WebView) so
+            nothing overlaps it. */}
+        <TouchableOpacity style={styles.voiceBtn} onPress={() => setVoiceOn((v) => !v)}>
+          <Text style={styles.voiceBtnIcon}>{voiceOn ? "🔊" : "🔇"}</Text>
+        </TouchableOpacity>
+        <View style={styles.compassBtn} pointerEvents="none">
+          <Text style={[styles.compassArrow, { transform: [{ rotate: `${-heading}deg` }] }]}>⬆️</Text>
+          <Text style={styles.compassLabel}>N</Text>
+        </View>
+
+        {!following && (
+          <TouchableOpacity style={styles.recenterBtn} onPress={recenter}>
+            <Text style={styles.recenterBtnIcon}>🎯</Text>
+          </TouchableOpacity>
+        )}
+
+        {trafficLayerOn && (
+          <View style={styles.trafficBadge} pointerEvents="none">
+            <Text style={styles.trafficBadgeText}>🚦 Live traffic</Text>
+          </View>
         )}
       </View>
 
@@ -283,25 +356,54 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   instructionText: { color: "#fff", fontSize: 19, fontWeight: "800" },
-  instructionMeta: { color: "#CFE3EA", fontSize: 13, marginTop: 2 },
+  instructionMetaRow: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 2 },
+  instructionMeta: { color: "#CFE3EA", fontSize: 13 },
+  trafficNote: { color: "#FFCD3C", fontSize: 12, fontWeight: "700" },
   recalcRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   recalcText: { color: "#fff", fontSize: 15, fontWeight: "700" },
   mapWrap: { flex: 1, position: "relative" },
+
+  // Top-left column: Exit, then Routes stacked below it.
   exitBtn: {
     position: "absolute", top: 10, left: 10, backgroundColor: "#fff",
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, elevation: 4,
   },
   exitBtnText: { color: "#D64545", fontWeight: "800", fontSize: 12 },
-  voiceBtn: {
-    position: "absolute", top: 10, right: 10, backgroundColor: "#fff",
-    width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", elevation: 4,
-  },
-  voiceBtnText: { fontSize: 16 },
   altBtn: {
-    position: "absolute", bottom: 14, left: 10, backgroundColor: "#fff",
+    position: "absolute", top: 54, left: 10, backgroundColor: "#fff",
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, elevation: 4,
   },
   altBtnText: { color: "#0F5F82", fontWeight: "800", fontSize: 12 },
+
+  // Top-right column: the map's own layer-switcher renders here too (inside
+  // the WebView) - Voice and the compass sit below it, not on top of it.
+  voiceBtn: {
+    position: "absolute", top: 54, right: 10, backgroundColor: "#fff",
+    width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", elevation: 4,
+  },
+  voiceBtnIcon: { fontSize: 16 },
+  compassBtn: {
+    position: "absolute", top: 100, right: 10, backgroundColor: "#fff",
+    width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", elevation: 4,
+  },
+  compassArrow: { fontSize: 16, lineHeight: 16 },
+  compassLabel: { fontSize: 7, fontWeight: "800", color: "#D64545", marginTop: -2 },
+
+  // Bottom-right: Recenter (Google-style "locate me" target), above the
+  // bottom bar. The map's own zoom +/- control renders bottom-left.
+  recenterBtn: {
+    position: "absolute", bottom: 14, right: 10, backgroundColor: "#fff",
+    width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center",
+    elevation: 4, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 4, shadowOffset: { width: 0, height: 2 },
+  },
+  recenterBtnIcon: { fontSize: 18 },
+
+  trafficBadge: {
+    position: "absolute", bottom: 14, left: 70, backgroundColor: "rgba(15,95,130,0.9)",
+    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12,
+  },
+  trafficBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
+
   alternatesBar: { backgroundColor: "#fff", paddingVertical: 8, borderTopWidth: 1, borderTopColor: "#eee" },
   altCard: {
     backgroundColor: "#F4F7F8", borderRadius: 12, paddingVertical: 8, paddingHorizontal: 12,

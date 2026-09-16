@@ -5,6 +5,25 @@ const OSRM_BASE = "https://router.project-osrm.org";
 const ORS_BASE = "https://api.openrouteservice.org";
 const TOMTOM_BASE = "https://api.tomtom.com/routing/1";
 
+// OSRM and OpenRouteService both compute "free-flow" travel time from road
+// speed limits/classes - they have no live-traffic signal at all, which
+// tends to read as noticeably optimistic against real driving time in
+// typical Indian city traffic. TomTom's duration is left untouched (with
+// traffic=true it already reflects live conditions). This multiplier is a
+// documented heuristic, not a measurement - it exists so the ETA shown for
+// the two non-traffic-aware providers is closer to real-world experience
+// instead of a best-case number nobody actually gets. No entry for walking:
+// pedestrian pace doesn't have a "traffic" concept to correct for.
+const FREE_FLOW_DURATION_MULTIPLIER = {
+  [TRAVEL_MODES.CAR]: 1.3,
+  [TRAVEL_MODES.TWO_WHEELER]: 1.15,
+};
+
+function adjustFreeFlowDuration(seconds, mode) {
+  const factor = FREE_FLOW_DURATION_MULTIPLIER[mode];
+  return factor ? Math.round(seconds * factor) : seconds;
+}
+
 /**
  * A normalized route option looks like:
  * {
@@ -69,7 +88,7 @@ async function tomtomRequest(from, to, mode, { avoid } = {}) {
     key: TOMTOM_API_KEY,
     routeType: "fastest",
     travelMode,
-    maxAlternatives: avoid ? "0" : "1",
+    maxAlternatives: avoid ? "0" : "2",
     instructionsType: "text",
     language: "en-US",
     computeTravelTimeFor: "all",
@@ -152,7 +171,7 @@ async function orsRequest(from, to, mode, { avoidTolls, alternatives } = {}) {
     instructions: true,
   };
   if (alternatives && profile === "driving-car") {
-    body.alternative_routes = { target_count: 2, share_factor: 0.6 };
+    body.alternative_routes = { target_count: 3, share_factor: 0.6 };
   }
   if (avoidTolls && profile === "driving-car") {
     body.options = { avoid_features: ["tollways"] };
@@ -185,7 +204,7 @@ function normalizeOrsFeature(feature, label, mode, { avoidsTolls = false, approx
     mode,
     points,
     distanceMeters: feature.properties.summary.distance,
-    durationSeconds: feature.properties.summary.duration,
+    durationSeconds: adjustFreeFlowDuration(feature.properties.summary.duration, mode),
     durationTypicalSeconds: null,
     trafficDelaySeconds: 0,
     tollsKnown: mode !== TRAVEL_MODES.WALKING,
@@ -274,7 +293,7 @@ function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
     mode,
     points,
     distanceMeters: route.distance,
-    durationSeconds: route.duration,
+    durationSeconds: adjustFreeFlowDuration(route.duration, mode),
     durationTypicalSeconds: null,
     trafficDelaySeconds: 0,
     tollsKnown: false,
