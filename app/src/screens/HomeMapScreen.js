@@ -254,7 +254,28 @@ export default function HomeMapScreen({ navigation }) {
   const startNavigation = () => {
     const route = routeOptions.find((r) => r.id === selectedRouteId);
     if (!route) return;
-    navigation.navigate("Navigation", { route, destination: to, mode: travelMode });
+    // NavigationScreen expects the full route list + which one is selected
+    // (so it can offer mid-navigation alternate switching) - passing only a
+    // single `route` here was the bug behind "remaining showing 0 min 0 km":
+    // NavigationScreen read route.params.routes, which was undefined, so
+    // its activeRoute (and therefore distance/duration) started out empty.
+    navigation.navigate("Navigation", {
+      routes: routeOptions,
+      selectedId: selectedRouteId,
+      destination: to,
+      mode: travelMode,
+    });
+  };
+
+  const resetLocations = () => {
+    setFrom(null);
+    setTo(null);
+    setFromText("");
+    setToText("");
+    setResults([]);
+    setActiveField(null);
+    clearRoutes();
+    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: null, mode: travelMode }));
   };
 
   const LAYER_CYCLE = ["Street", "Terrain", "Cycle"];
@@ -345,6 +366,11 @@ export default function HomeMapScreen({ navigation }) {
         <Text style={styles.creditLine}>Developed by Subrahmanyam</Text>
 
         <View style={styles.inputsCard}>
+          {(from || to || fromText || toText) && (
+            <TouchableOpacity style={styles.resetRow} onPress={resetLocations}>
+              <Text style={styles.resetBtnText}>✕ Reset From/To</Text>
+            </TouchableOpacity>
+          )}
           <View style={styles.inputRow}>
             <View style={[styles.dot, { backgroundColor: "#0F5F82" }]} />
             <TextInput
@@ -508,7 +534,20 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
+    position: "relative",
   },
+  resetBtn: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    zIndex: 2,
+    backgroundColor: "#FBEAEA",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+  },
+  resetRow: { alignSelf: "flex-end", marginBottom: 2 },
+  resetBtnText: { color: "#D64545", fontSize: 10, fontWeight: "700" },
   inputRow: { flexDirection: "row", alignItems: "center", paddingVertical: 4 },
   dot: { width: 10, height: 10, borderRadius: 5, marginRight: 8 },
   input: { flex: 1, fontSize: 15, paddingVertical: 6, color: "#222" },
