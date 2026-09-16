@@ -28,16 +28,21 @@ jobs:
           java-version: "17"
 
       - name: Ensure required Android SDK packages
-        # ubuntu-latest runners already ship a full Android SDK (ANDROID_HOME
-        # is preset) - we deliberately do NOT use android-actions/setup-android
-        # here: that action runs `sdkmanager tools`, and Google removed the
-        # legacy "tools" package from the SDK repository entirely, which makes
-        # the action fail with "Failed to find package 'tools'" regardless of
-        # this project's own config. Installing only the specific, still-valid
-        # packages we need directly avoids that broken dependency.
+        # ubuntu-latest runners already ship a full Android SDK at
+        # $ANDROID_HOME (preset by the runner image) - we deliberately do NOT
+        # use android-actions/setup-android here: that action runs
+        # `sdkmanager tools`, and Google removed the legacy "tools" package
+        # from the SDK repository entirely, which makes the action fail with
+        # "Failed to find package 'tools'" regardless of this project's own
+        # config. We call the preinstalled sdkmanager directly instead - by
+        # full path, since without that action nothing has added it to PATH -
+        # and also add it (and platform-tools) to PATH for later steps.
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
