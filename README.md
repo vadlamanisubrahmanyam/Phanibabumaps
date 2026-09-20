@@ -133,6 +133,31 @@ has a value — clears both fields, drops any route options, and clears the
 pins/route off the map, without touching your selected travel mode or toll
 preference.
 
+### Route picking & map polish (latest)
+- **Favorites/frequent places jump straight to "To"** — tap any saved or
+  frequent place on the Saved Places screen and it's applied as your
+  destination immediately (defaults to To, since that's the far more common
+  reason to pick a saved place); rename moved to a separate ✎ button so
+  tapping the row itself is unambiguous.
+- **Tap the map to set From or To, like Google** — tapping anywhere on the
+  map with no field focused now reverse-geocodes that point and asks "Set as
+  From" / "Set as To" instead of doing nothing; tapping with a field already
+  focused still fills that field directly as a shortcut.
+- **Alternate routes — audited** — the request logic was double-checked and
+  is working as designed; TomTom now requests up to 3 total routes and
+  OpenRouteService up to 4 (both raised from their previous counts). If
+  you're only ever seeing one "Fastest" option, it's almost always because
+  neither a TomTom nor an OpenRouteService key is configured yet, so routing
+  falls back to the free OSRM baseline alone — which frequently has only one
+  route for shorter/simpler trips. The app now says this explicitly under
+  the route cards when it happens, with a pointer to §2.2 below.
+- **ETA correction increased** — after feedback that travel times still read
+  faster than Google even with the first correction, the free-flow duration
+  multiplier for non-traffic-aware providers was raised again (car ×1.3→1.4,
+  2-wheeler ×1.15→1.25), and routes not sourced from TomTom are now labelled
+  "estimate, no live traffic" on their card so it's clear when a number is a
+  heuristic rather than a live figure.
+
 ### Navigation polish (latest)
 - **Screen stays on during navigation** — the phone won't auto-lock while
   the Navigation screen is open (`expo-keep-awake`), and reverts to normal

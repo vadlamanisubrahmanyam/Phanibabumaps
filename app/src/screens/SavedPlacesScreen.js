@@ -18,7 +18,7 @@ import {
   clearFrequentPlaces,
 } from "../services/placesStorage";
 
-export default function SavedPlacesScreen() {
+export default function SavedPlacesScreen({ navigation }) {
   const [favorites, setFavorites] = useState([]);
   const [frequent, setFrequent] = useState([]);
   const [editingId, setEditingId] = useState(null);
@@ -30,6 +30,13 @@ export default function SavedPlacesScreen() {
   }, []);
 
   useFocusEffect(load);
+
+  // Tapping a saved/frequent place sends it straight back to the map as the
+  // destination - the same "pick a place, go there" flow Google Maps uses,
+  // rather than requiring a separate "use this" step.
+  const selectPlace = (item) => {
+    navigation.navigate("Home", { selectedPlace: item, selectedField: "to" });
+  };
 
   const onRemove = (id) => {
     Alert.alert("Remove place", "Remove this from your favorites?", [
@@ -66,6 +73,7 @@ export default function SavedPlacesScreen() {
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <Text style={styles.sectionTitle}>★ Favorite places</Text>
+      <Text style={styles.emptyText}>Tap a place to set it as your destination.</Text>
       {favorites.length === 0 && <Text style={styles.emptyText}>No favorites saved yet. Save a place from the map screen.</Text>}
       <FlatList
         data={favorites}
@@ -82,9 +90,14 @@ export default function SavedPlacesScreen() {
                 autoFocus
               />
             ) : (
-              <TouchableOpacity style={{ flex: 1 }} onPress={() => startRename(item)}>
+              <TouchableOpacity style={{ flex: 1 }} onPress={() => selectPlace(item)}>
                 <Text style={styles.rowLabel}>{item.label}</Text>
                 <Text style={styles.rowAddress} numberOfLines={1}>{item.address}</Text>
+              </TouchableOpacity>
+            )}
+            {editingId !== item.id && (
+              <TouchableOpacity onPress={() => startRename(item)} style={styles.editBtn}>
+                <Text style={styles.editBtnText}>✎</Text>
               </TouchableOpacity>
             )}
             <TouchableOpacity onPress={() => onRemove(item.id)} style={styles.removeBtn}>
@@ -104,16 +117,16 @@ export default function SavedPlacesScreen() {
           </TouchableOpacity>
         )}
       </View>
-      <Text style={styles.emptyText}>Learned automatically from places you search or pin - no action needed.</Text>
+      <Text style={styles.emptyText}>Learned automatically from places you search or pin - tap one to set it as your destination.</Text>
       <FlatList
         data={frequent}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => (
           <View style={styles.row}>
-            <View style={{ flex: 1 }}>
+            <TouchableOpacity style={{ flex: 1 }} onPress={() => selectPlace(item)}>
               <Text style={styles.rowLabel}>{item.label}</Text>
               <Text style={styles.rowAddress} numberOfLines={1}>{item.address}</Text>
-            </View>
+            </TouchableOpacity>
             <Text style={styles.useCount}>{item.useCount}×</Text>
           </View>
         )}
@@ -138,7 +151,9 @@ const styles = StyleSheet.create({
   rowLabel: { fontSize: 15, fontWeight: "600", color: "#222" },
   rowAddress: { fontSize: 12, color: "#888" },
   editInput: { flex: 1, fontSize: 15, borderBottomWidth: 1, borderBottomColor: "#0A847A", paddingVertical: 2 },
-  removeBtn: { paddingHorizontal: 10, paddingVertical: 6 },
+  editBtn: { paddingHorizontal: 8, paddingVertical: 6 },
+  editBtnText: { color: "#0A847A", fontSize: 15 },
+  removeBtn: { paddingHorizontal: 6, paddingVertical: 6 },
   removeBtnText: { color: "#D64545", fontWeight: "600", fontSize: 12 },
   useCount: { color: "#0A847A", fontWeight: "700" },
   divider: { height: 1, backgroundColor: "#eee", marginVertical: 8 },

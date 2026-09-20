@@ -14,9 +14,17 @@ const TOMTOM_BASE = "https://api.tomtom.com/routing/1";
 // the two non-traffic-aware providers is closer to real-world experience
 // instead of a best-case number nobody actually gets. No entry for walking:
 // pedestrian pace doesn't have a "traffic" concept to correct for.
+//
+// Raised again (1.3->1.4 car, 1.15->1.25 2-wheeler) after user feedback that
+// even the first correction still read noticeably faster than Google. Be
+// aware this is still just a flat heuristic, not real traffic data - the
+// only way to get an actually live, Google-comparable number (not just a
+// closer guess) is configuring a free TomTom key (see mapProvidersConfig.js),
+// which is why routes not sourced from TomTom are now also flagged
+// `estimated: true` and labelled as such in the UI (see normalize* below).
 const FREE_FLOW_DURATION_MULTIPLIER = {
-  [TRAVEL_MODES.CAR]: 1.3,
-  [TRAVEL_MODES.TWO_WHEELER]: 1.15,
+  [TRAVEL_MODES.CAR]: 1.4,
+  [TRAVEL_MODES.TWO_WHEELER]: 1.25,
 };
 
 function adjustFreeFlowDuration(seconds, mode) {
@@ -124,6 +132,7 @@ function normalizeTomTomRoute(route, label, mode, { avoidsTolls = false } = {}) 
     tollsKnown: true,
     avoidsTolls,
     steps,
+    estimated: false, // traffic=true means this duration reflects live conditions, not a free-flow guess
   };
 }
 
@@ -211,6 +220,10 @@ function normalizeOrsFeature(feature, label, mode, { avoidsTolls = false, approx
     avoidsTolls,
     steps,
     approximated,
+    // Driving/2-wheeler durations here are the free-flow heuristic above,
+    // not live traffic - flagged so the UI can say so. Walking has no
+    // traffic concept, so it's never flagged as an estimate on that basis.
+    estimated: mode !== TRAVEL_MODES.WALKING,
   };
 }
 
@@ -300,6 +313,7 @@ function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
     avoidsTolls: null,
     steps,
     approximated,
+    estimated: mode !== TRAVEL_MODES.WALKING,
   };
 }
 

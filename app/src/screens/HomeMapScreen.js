@@ -40,7 +40,7 @@ function formatDuration(seconds) {
   return `${Math.floor(mins / 60)} hr ${mins % 60} min`;
 }
 
-export default function HomeMapScreen({ navigation }) {
+export default function HomeMapScreen({ navigation, route }) {
   const mapRef = useRef(null);
   const [from, setFrom] = useState(null); // {label,address,lat,lng}
   const [to, setTo] = useState(null);
@@ -52,6 +52,7 @@ export default function HomeMapScreen({ navigation }) {
   const [routeOptions, setRouteOptions] = useState([]); // [{id,label,...}]
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [routing, setRouting] = useState(false);
+  const [fewOptionsNote, setFewOptionsNote] = useState(false);
   const [avoidTolls, setAvoidTolls] = useState(false);
   const [frequentPlaces, setFrequentPlaces] = useState([]);
   const [mapReady, setMapReady] = useState(false);
@@ -131,6 +132,7 @@ export default function HomeMapScreen({ navigation }) {
     setActiveField(null);
     setRouteOptions([]);
     setSelectedRouteId(null);
+    setFewOptionsNote(false);
     recordPlaceUsage(place).then(() => getFrequentPlaces().then(setFrequentPlaces));
   }, []);
 
@@ -139,6 +141,17 @@ export default function HomeMapScreen({ navigation }) {
       mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to, mode: travelMode }));
     }
   }, [from, to, mapReady, travelMode]);
+
+  // Picking a favorite on the Saved Places screen navigates back here with
+  // these params - land it in the requested field (defaulting to To, since
+  // "where do I want to go" is the far more common reason to pick a saved
+  // place) and clear the params so it doesn't re-apply on a later revisit.
+  useEffect(() => {
+    if (route?.params?.selectedPlace) {
+      applyPlace(route.params.selectedPlace, route.params.selectedField || FIELD_TO);
+      navigation.setParams({ selectedPlace: undefined, selectedField: undefined });
+    }
+  }, [route?.params?.selectedPlace, route?.params?.selectedField, applyPlace, navigation]);
 
   const useCurrentLocationAsFrom = async () => {
     try {
@@ -189,6 +202,7 @@ export default function HomeMapScreen({ navigation }) {
     setTo(oldFrom); setToText(oldFromText);
     setRouteOptions([]);
     setSelectedRouteId(null);
+    setFewOptionsNote(false);
   };
 
   const drawRouteOptions = (routes, selectedId) => {
@@ -208,9 +222,16 @@ export default function HomeMapScreen({ navigation }) {
         const preferred = routes.find((r) => r.label === "Fastest") || routes[0];
         setSelectedRouteId(preferred.id);
         drawRouteOptions(routes, preferred.id);
+        // Only one option AND it came from the free OSRM baseline (no
+        // TomTom/OpenRouteService key configured) almost always means there
+        // just isn't a free, keyless way to get more alternates or a live-
+        // traffic-based time for this trip - not a bug in the app. Surface
+        // that plainly instead of leaving it looking broken.
+        setFewOptionsNote(routes.length === 1 && routes[0].provider === "osrm");
       } catch (e) {
         setRouteOptions([]);
         setSelectedRouteId(null);
+        setFewOptionsNote(false);
         mapRef.current?.postMessage(JSON.stringify({ type: "clearRouteOptions" }));
         Alert.alert("Routing failed", e.message || "Couldn't calculate a route. Please try again.");
       } finally {
@@ -248,17 +269,18 @@ export default function HomeMapScreen({ navigation }) {
   const clearRoutes = () => {
     setRouteOptions([]);
     setSelectedRouteId(null);
+    setFewOptionsNote(false);
     mapRef.current?.postMessage(JSON.stringify({ type: "clearRouteOptions" }));
   };
 
   const startNavigation = () => {
-    const route = routeOptions.find((r) => r.id === selectedRouteId);
-    if (!route) return;
+    const selected = routeOptions.find((r) => r.id === selectedRouteId);
+    if (!selected) return;
     // NavigationScreen expects the full route list + which one is selected
     // (so it can offer mid-navigation alternate switching) - passing only a
-    // single `route` here was the bug behind "remaining showing 0 min 0 km":
-    // NavigationScreen read route.params.routes, which was undefined, so
-    // its activeRoute (and therefore distance/duration) started out empty.
+    // single selected route here was the bug behind "remaining showing 0 min
+    // 0 km": NavigationScreen read route.params.routes, which was undefined,
+    // so its activeRoute (and therefore distance/duration) started out empty.
     navigation.navigate("Navigation", {
       routes: routeOptions,
       selectedId: selectedRouteId,
@@ -310,15 +332,29 @@ export default function HomeMapScreen({ navigation }) {
     try {
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg.type === "ready") setMapReady(true);
-      if (msg.type === "mapClick" && activeField) {
+      if (msg.type === "mapClick") {
         reverseGeocode(msg.lat, msg.lng)
-          .then((place) => applyPlace(place, activeField))
-          .catch(() =>
-            applyPlace(
-              { label: "Pinned location", address: `${msg.lat.toFixed(5)}, ${msg.lng.toFixed(5)}`, lat: msg.lat, lng: msg.lng },
-              activeField
-            )
-          );
+          .catch(() => ({
+            label: "Pinned location",
+            address: `${msg.lat.toFixed(5)}, ${msg.lng.toFixed(5)}`,
+            lat: msg.lat,
+            lng: msg.lng,
+          }))
+          .then((place) => {
+            if (activeField) {
+              // An input was already focused - tapping the map is the
+              // shortcut for "fill that one", so just do it directly.
+              applyPlace(place, activeField);
+            } else {
+              // Nothing focused: point-on-the-map like Google - ask which
+              // field this pin should become instead of guessing.
+              Alert.alert(place.label, place.address, [
+                { text: "Cancel", style: "cancel" },
+                { text: "Set as From", onPress: () => applyPlace(place, FIELD_FROM) },
+                { text: "Set as To", onPress: () => applyPlace(place, FIELD_TO) },
+              ]);
+            }
+          });
       }
     } catch (e) {}
   };
@@ -463,10 +499,19 @@ export default function HomeMapScreen({ navigation }) {
                     <Text style={styles.routeCardDelay}>+{Math.round(item.trafficDelaySeconds / 60)} min traffic</Text>
                   )}
                   {item.approximated && <Text style={styles.routeCardNote}>driving-route estimate</Text>}
+                  {!item.approximated && item.estimated && (
+                    <Text style={styles.routeCardNote}>estimate, no live traffic</Text>
+                  )}
                 </TouchableOpacity>
               );
             }}
           />
+          {fewOptionsNote && (
+            <Text style={styles.fewOptionsHint}>
+              Only one free route found, with an estimated (not live) time. Add a free TomTom or
+              OpenRouteService key for live traffic and more route choices — see the README.
+            </Text>
+          )}
         </View>
       )}
 
@@ -627,6 +672,7 @@ const styles = StyleSheet.create({
   routeCardMetaSelected: { color: "#0A847A" },
   routeCardDelay: { fontSize: 10, color: "#D64545", fontWeight: "700", marginTop: 2 },
   routeCardNote: { fontSize: 9, color: "#999", marginTop: 2, fontStyle: "italic" },
+  fewOptionsHint: { fontSize: 10, color: "#888", paddingHorizontal: 14, paddingTop: 6, lineHeight: 14 },
   actionsBar: {
     flexDirection: "row",
     padding: 10,
