@@ -14,12 +14,35 @@ import * as Speech from "expo-speech";
 import { useKeepAwake } from "expo-keep-awake";
 import MapWebView from "../components/MapWebView";
 import { getRoutes } from "../services/routingProviders";
-import { nearestPointOnRoute, totalRouteLengthMeters } from "../services/navUtils";
+import {
+  nearestPointOnRoute,
+  totalRouteLengthMeters,
+  haversineMeters,
+  bearingDegrees,
+  angleDiffDegrees,
+} from "../services/navUtils";
 
-const OFF_ROUTE_METERS = { car: 60, twowheeler: 55, walking: 30 };
-const OFF_ROUTE_STRIKES = 2; // consecutive bad fixes before we trust it's a real deviation
+const EMPTY = [];
+
+// Off-route detection. The base distance is widened by the GPS accuracy of
+// the current fix (a poor fix must not look like a deviation) and a fix is
+// only believed after a couple of consecutive readings.
+const OFF_ROUTE_BASE_METERS = { car: 40, twowheeler: 35, walking: 25 };
+const OFF_ROUTE_STRIKES = 2;
+const WRONG_WAY_STRIKES = 3; // driving against the route direction
+const REROUTE_COOLDOWN_MS = 20000; // don't recalculate again right after a reroute
+
+// "Faster route available" checks while still on the route.
+const BETTER_ROUTE_CHECK_MS = 90000;
+const BETTER_ROUTE_MIN_SAVING_S = 120;
+const BETTER_ROUTE_MIN_SAVING_RATIO = 0.1;
+const BETTER_ROUTE_PROMPT_MS = 20000;
+const BETTER_ROUTE_SNOOZE_MS = 180000;
+
 const ARRIVAL_METERS = 25;
+const STOP_REACHED_METERS = 40;
 const STEP_LOOKAHEAD_METERS = 15;
+const MOVING_SPEED_MS = 2; // above this, GPS course is a better heading than the compass
 
 function formatDuration(seconds) {
   const mins = Math.max(0, Math.round(seconds / 60));
@@ -30,14 +53,41 @@ function formatDistance(meters) {
   if (meters < 950) return `${Math.round(meters / 10) * 10} m`;
   return `${(meters / 1000).toFixed(1)} km`;
 }
+const CARDINALS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+function cardinal(deg) {
+  return CARDINALS[Math.round(deg / 45) % 8];
+}
+
+// Pick the quickest option; if the user chose a toll-free route, stay toll-free.
+function pickBest(list, preferTollFree) {
+  let pool = list;
+  if (preferTollFree) {
+    const tollFree = list.filter((r) => r.avoidsTolls);
+    if (tollFree.length) pool = tollFree;
+  }
+  return pool.reduce((a, b) => (b.durationSeconds < a.durationSeconds ? b : a));
+}
+
+// Does `candidate` follow a genuinely different road from `base`? Samples a few
+// points along the candidate and checks how far they are from the base line.
+function followsDifferentRoad(candidate, base) {
+  const pts = candidate.points;
+  if (pts.length < 5) return false;
+  let maxDist = 0;
+  for (const f of [0.2, 0.4, 0.6, 0.8]) {
+    const p = pts[Math.floor(pts.length * f)];
+    maxDist = Math.max(maxDist, nearestPointOnRoute(p, base.points).distanceMeters);
+  }
+  return maxDist > 100;
+}
 
 export default function NavigationScreen({ route, navigation }) {
-  // Keeps the screen from auto-locking for as long as this screen is
-  // mounted - navigation is useless if the phone sleeps mid-turn. Turns
-  // itself back off automatically when the user leaves this screen.
+  // Keeps the screen awake while navigating; released automatically on exit.
   useKeepAwake();
 
   const { destination, mode } = route.params;
+  const stops = route.params.waypoints || EMPTY;
+
   const [routes, setRoutes] = useState(route.params.routes || []);
   const [activeRoute, setActiveRoute] = useState(
     route.params.routes?.find((r) => r.id === route.params.selectedId) || route.params.routes?.[0]
@@ -49,35 +99,195 @@ export default function NavigationScreen({ route, navigation }) {
   const [voiceOn, setVoiceOn] = useState(true);
   const [showAlternates, setShowAlternates] = useState(false);
   const [arrived, setArrived] = useState(false);
-  const [heading, setHeading] = useState(0);
-  const [following, setFollowing] = useState(true); // map auto-recenters on your position
+  const [heading, setHeading] = useState(null); // smoothed, degrees; null until known
+  const [following, setFollowing] = useState(true);
   const [trafficLayerOn, setTrafficLayerOn] = useState(false);
+  const [visitedStops, setVisitedStops] = useState(0); // how many stops are done/skipped
+  const [betterRoute, setBetterRoute] = useState(null); // { route, routes, savingSeconds }
 
   const mapRef = useRef(null);
   const mapReadyRef = useRef(false);
   const watchRef = useRef(null);
+  const headingWatchRef = useRef(null);
   const offRouteStrikesRef = useRef(0);
+  const wrongWayStrikesRef = useRef(0);
   const lastAnnouncedStepRef = useRef(-1);
   const totalMetersRef = useRef(totalRouteLengthMeters(activeRoute?.points || []));
-  const lastPositionRef = useRef(null);
+  const lastPositionRef = useRef(null); // { lat, lng, speed, course, accuracy }
+  const deviceHeadingRef = useRef(null);
+  const smoothHeadingRef = useRef(null);
+  const shownHeadingRef = useRef(null);
+  const lastMapHeadingPostRef = useRef({ t: 0, h: null });
+  const firstFixDoneRef = useRef(false);
+  const visitedStopsRef = useRef(new Set());
+  const recalcInFlightRef = useRef(false);
+  const lastRerouteAtRef = useRef(0);
+  const lastBetterCheckRef = useRef(Date.now());
+  const betterCheckInFlightRef = useRef(false);
+  const betterSnoozedUntilRef = useRef(0);
+  const remainingSecondsRef = useRef(activeRoute?.durationSeconds || 0);
 
-  const drawActiveRoute = useCallback((r) => {
-    if (!mapReadyRef.current || !r) return;
-    mapRef.current?.postMessage(JSON.stringify({ type: "setRoute", points: r.points, mode }));
-    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: destination, mode }));
-  }, [mode, destination]);
+  const remainingStops = () => stops.filter((_, i) => !visitedStopsRef.current.has(i));
+
+  const drawActiveRoute = useCallback(
+    (r) => {
+      if (!mapReadyRef.current || !r) return;
+      mapRef.current?.postMessage(JSON.stringify({ type: "setRoute", points: r.points, mode }));
+      mapRef.current?.postMessage(
+        JSON.stringify({ type: "setFromTo", from: null, to: destination, mode, waypoints: stops })
+      );
+    },
+    [mode, destination, stops]
+  );
 
   useEffect(() => {
     totalMetersRef.current = totalRouteLengthMeters(activeRoute?.points || []);
     offRouteStrikesRef.current = 0;
+    wrongWayStrikesRef.current = 0;
     lastAnnouncedStepRef.current = -1;
     setStepIndex(0);
+    if (activeRoute) {
+      setRemainingMeters(activeRoute.distanceMeters);
+      setRemainingSeconds(activeRoute.durationSeconds);
+      remainingSecondsRef.current = activeRoute.durationSeconds;
+    }
     if (mapReadyRef.current) drawActiveRoute(activeRoute);
   }, [activeRoute, drawActiveRoute]);
 
-  const speak = useCallback((text) => {
-    if (voiceOn) Speech.speak(text, { language: "en-US" });
-  }, [voiceOn]);
+  const speak = useCallback(
+    (text) => {
+      if (voiceOn) Speech.speak(text, { language: "en-US" });
+    },
+    [voiceOn]
+  );
+
+  // ---- "You are here" marker + heading -------------------------------------
+
+  const postMyLocation = useCallback((opts = {}) => {
+    const p = lastPositionRef.current;
+    if (!p) return;
+    mapRef.current?.postMessage(
+      JSON.stringify({
+        type: "showMyLocation",
+        lat: p.lat,
+        lng: p.lng,
+        heading: smoothHeadingRef.current ?? 0,
+        nav: true, // large arrow for navigation
+        center: !!opts.center,
+        zoom: opts.zoom,
+      })
+    );
+  }, []);
+
+  // One place that every heading sample (GPS course or phone compass) goes
+  // through: smooths jitter, updates the compass badge, and turns the arrow
+  // on the map.
+  const applyHeadingSample = useCallback(
+    (raw) => {
+      if (raw == null || Number.isNaN(raw) || raw < 0) return;
+      const prev = smoothHeadingRef.current;
+      const next = prev == null ? raw : (prev + angleDiffDegrees(prev, raw) * 0.4 + 360) % 360;
+      smoothHeadingRef.current = next;
+
+      const shown = shownHeadingRef.current;
+      if (shown == null || Math.abs(angleDiffDegrees(shown, next)) >= 2) {
+        shownHeadingRef.current = next;
+        setHeading(next);
+      }
+      const now = Date.now();
+      const last = lastMapHeadingPostRef.current;
+      if (now - last.t >= 400 && (last.h == null || Math.abs(angleDiffDegrees(last.h, next)) >= 3)) {
+        lastMapHeadingPostRef.current = { t: now, h: next };
+        postMyLocation({ center: false });
+      }
+    },
+    [postMyLocation]
+  );
+
+  // ---- Rerouting -----------------------------------------------------------
+
+  const recalculateFrom = useCallback(
+    async (current, { announce = true } = {}) => {
+      if (recalcInFlightRef.current) return;
+      recalcInFlightRef.current = true;
+      setRecalculating(true);
+      try {
+        const p = lastPositionRef.current;
+        const moving = p && p.speed >= MOVING_SPEED_MS && p.course != null;
+        const tollFree = !!activeRoute?.avoidsTolls;
+        const fresh = await getRoutes(current, destination, mode, {
+          avoidTolls: tollFree,
+          waypoints: remainingStops(),
+          heading: moving ? p.course : null,
+        });
+        const best = pickBest(fresh, tollFree);
+        setRoutes(fresh);
+        setActiveRoute(best);
+        setBetterRoute(null);
+        if (announce) speak("Route updated");
+      } catch (e) {
+        console.warn("Reroute failed", e?.message);
+      } finally {
+        lastRerouteAtRef.current = Date.now();
+        offRouteStrikesRef.current = 0;
+        wrongWayStrikesRef.current = 0;
+        recalcInFlightRef.current = false;
+        setRecalculating(false);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeRoute, destination, mode, speak]
+  );
+
+  // While still on the route, occasionally ask whether a clearly quicker way
+  // exists from where we are now (live traffic changes, or a better road
+  // appears after a detour) and offer it instead of silently switching.
+  const checkForBetterRoute = useCallback(
+    async (current) => {
+      if (betterCheckInFlightRef.current || !activeRoute) return;
+      betterCheckInFlightRef.current = true;
+      try {
+        const tollFree = !!activeRoute.avoidsTolls;
+        const fresh = await getRoutes(current, destination, mode, {
+          avoidTolls: tollFree,
+          waypoints: remainingStops(),
+        });
+        const best = pickBest(fresh, tollFree);
+        const saving = remainingSecondsRef.current - best.durationSeconds;
+        const needed = Math.max(
+          BETTER_ROUTE_MIN_SAVING_S,
+          remainingSecondsRef.current * BETTER_ROUTE_MIN_SAVING_RATIO
+        );
+        if (saving >= needed && followsDifferentRoad(best, activeRoute)) {
+          setBetterRoute({ route: best, routes: fresh, savingSeconds: saving });
+          speak("A faster route is available");
+        }
+      } catch (e) {
+        // Best-effort only - never disturb navigation because this failed.
+      } finally {
+        betterCheckInFlightRef.current = false;
+      }
+    },
+    [activeRoute, destination, mode, speak]
+  );
+
+  const acceptBetterRoute = () => {
+    if (!betterRoute) return;
+    setRoutes(betterRoute.routes);
+    setActiveRoute(betterRoute.route);
+    setBetterRoute(null);
+    speak("Switched to the faster route");
+  };
+  const dismissBetterRoute = useCallback(() => {
+    betterSnoozedUntilRef.current = Date.now() + BETTER_ROUTE_SNOOZE_MS;
+    setBetterRoute(null);
+  }, []);
+
+  useEffect(() => {
+    if (!betterRoute) return undefined;
+    const t = setTimeout(dismissBetterRoute, BETTER_ROUTE_PROMPT_MS);
+    return () => clearTimeout(t);
+  }, [betterRoute, dismissBetterRoute]);
 
   const switchRoute = (r) => {
     setActiveRoute(r);
@@ -85,71 +295,109 @@ export default function NavigationScreen({ route, navigation }) {
     speak("Switched route");
   };
 
-  const recalculateFrom = useCallback(
-    async (current) => {
-      if (recalculating || !activeRoute) return;
-      setRecalculating(true);
-      try {
-        const fresh = await getRoutes(current, destination, mode, {});
-        const best = fresh.find((r) => r.label === "Fastest") || fresh[0];
-        setRoutes(fresh);
-        setActiveRoute(best);
-        speak("Recalculating route");
-      } catch (e) {
-        console.warn("Reroute failed", e?.message);
-      } finally {
-        offRouteStrikesRef.current = 0;
-        setRecalculating(false);
-      }
-    },
-    [activeRoute, destination, mode, recalculating, speak]
-  );
+  const skipNextStop = () => {
+    const idx = stops.findIndex((_, i) => !visitedStopsRef.current.has(i));
+    if (idx < 0) return;
+    visitedStopsRef.current.add(idx);
+    setVisitedStops(visitedStopsRef.current.size);
+    const p = lastPositionRef.current;
+    if (p) recalculateFrom({ lat: p.lat, lng: p.lng }, { announce: false });
+  };
+
+  // ---- GPS updates ---------------------------------------------------------
 
   const onPositionUpdate = useCallback(
     (loc) => {
-      const current = [loc.coords.latitude, loc.coords.longitude];
-      lastPositionRef.current = current;
-      const hdg = loc.coords.heading != null && loc.coords.heading >= 0 ? loc.coords.heading : null;
-      if (hdg != null) setHeading(hdg);
+      const c = loc.coords;
+      const current = [c.latitude, c.longitude];
+      const validCourse = c.heading != null && c.heading >= 0;
+      lastPositionRef.current = {
+        lat: c.latitude,
+        lng: c.longitude,
+        speed: c.speed != null && c.speed >= 0 ? c.speed : 0,
+        course: validCourse ? c.heading : null,
+        accuracy: c.accuracy || 0,
+      };
+      const speed = lastPositionRef.current.speed;
 
-      mapRef.current?.postMessage(
-        JSON.stringify({
-          type: "showMyLocation",
-          lat: current[0],
-          lng: current[1],
-          heading: hdg,
-          center: following,
-          zoom: 17,
-        })
-      );
+      // Heading: direction of travel when moving, phone compass when slow/stopped.
+      if (validCourse && speed >= MOVING_SPEED_MS) applyHeadingSample(c.heading);
+      else if (deviceHeadingRef.current != null) applyHeadingSample(deviceHeadingRef.current);
+      else if (validCourse) applyHeadingSample(c.heading);
+
+      postMyLocation({
+        center: following,
+        zoom: firstFixDoneRef.current ? undefined : 17,
+      });
+      firstFixDoneRef.current = true;
 
       if (!activeRoute || arrived) return;
 
-      const distToDest = totalRouteLengthMeters([current, [destination.lat, destination.lng]]);
-      if (distToDest < ARRIVAL_METERS) {
+      // Intermediate stops: mark reached when within range.
+      stops.forEach((s, i) => {
+        if (!visitedStopsRef.current.has(i) && haversineMeters(current, [s.lat, s.lng]) < STOP_REACHED_METERS) {
+          visitedStopsRef.current.add(i);
+          setVisitedStops(visitedStopsRef.current.size);
+          speak(`Reached stop ${i + 1}`);
+        }
+      });
+
+      const stopsLeft = stops.length - visitedStopsRef.current.size;
+      const distToDest = haversineMeters(current, [destination.lat, destination.lng]);
+      if (distToDest < ARRIVAL_METERS && stopsLeft === 0) {
         setArrived(true);
         speak("You have arrived at your destination");
         return;
       }
 
       const nearest = nearestPointOnRoute(current, activeRoute.points);
-      const threshold = OFF_ROUTE_METERS[mode] || 60;
+      const threshold = Math.max(OFF_ROUTE_BASE_METERS[mode] || 40, lastPositionRef.current.accuracy * 1.5);
+      const now = Date.now();
 
-      if (nearest.distanceMeters > threshold) {
-        offRouteStrikesRef.current += 1;
-        if (offRouteStrikesRef.current >= OFF_ROUTE_STRIKES) {
-          recalculateFrom({ lat: current[0], lng: current[1] });
+      // Wrong-way check (vehicles only): moving clearly against the route.
+      let wrongWay = false;
+      if (mode !== "walking" && validCourse && speed >= 3 && nearest.distanceMeters <= threshold) {
+        const pts = activeRoute.points;
+        const seg = Math.min(nearest.segmentIndex, pts.length - 2);
+        const routeBearing = bearingDegrees(pts[seg], pts[seg + 1]);
+        wrongWay = Math.abs(angleDiffDegrees(c.heading, routeBearing)) > 120;
+      }
+      wrongWayStrikesRef.current = wrongWay ? wrongWayStrikesRef.current + 1 : 0;
+
+      const offRoute = nearest.distanceMeters > threshold;
+      if (offRoute) {
+        // Maybe the driver simply took one of the other routes we already know.
+        const other = routes
+          .filter((r) => r.id !== activeRoute.id)
+          .map((r) => ({ r, d: nearestPointOnRoute(current, r.points).distanceMeters }))
+          .filter((x) => x.d <= threshold * 0.8)
+          .sort((a, b) => a.d - b.d)[0];
+        if (other) {
+          setActiveRoute(other.r);
+          offRouteStrikesRef.current = 0;
+          speak("Following the alternate route");
           return;
         }
+        offRouteStrikesRef.current += 1;
       } else {
         offRouteStrikesRef.current = 0;
       }
 
+      const shouldReroute =
+        offRouteStrikesRef.current >= OFF_ROUTE_STRIKES || wrongWayStrikesRef.current >= WRONG_WAY_STRIKES;
+      if (shouldReroute && now - lastRerouteAtRef.current > REROUTE_COOLDOWN_MS) {
+        recalculateFrom({ lat: c.latitude, lng: c.longitude });
+        return;
+      }
+      if (offRoute) return; // waiting for another reading to confirm
+
       const traveled = nearest.traveledMeters;
       const total = totalMetersRef.current || activeRoute.distanceMeters;
       const remaining = Math.max(0, total - traveled);
+      const remainingSec = Math.max(0, activeRoute.durationSeconds * (remaining / (total || 1)));
       setRemainingMeters(remaining);
-      setRemainingSeconds(Math.max(0, activeRoute.durationSeconds * (remaining / (total || 1))));
+      setRemainingSeconds(remainingSec);
+      remainingSecondsRef.current = remainingSec;
 
       const steps = activeRoute.steps || [];
       if (steps.length) {
@@ -163,23 +411,47 @@ export default function NavigationScreen({ route, navigation }) {
           speak(steps[idx].text);
         }
       }
+
+      // Periodic "is there a quicker way from here?" check.
+      if (
+        mode !== "walking" &&
+        !betterRoute &&
+        remainingSec > 180 &&
+        now - lastBetterCheckRef.current > BETTER_ROUTE_CHECK_MS &&
+        now > betterSnoozedUntilRef.current
+      ) {
+        lastBetterCheckRef.current = now;
+        checkForBetterRoute({ lat: c.latitude, lng: c.longitude });
+      }
     },
-    [activeRoute, arrived, destination, following, mode, recalculateFrom, speak, stepIndex]
+    [
+      activeRoute,
+      routes,
+      arrived,
+      betterRoute,
+      destination,
+      following,
+      mode,
+      stops,
+      stepIndex,
+      applyHeadingSample,
+      checkForBetterRoute,
+      postMyLocation,
+      recalculateFrom,
+      speak,
+    ]
   );
 
-  // watchPositionAsync is started ONCE (mount only) below, so its callback
-  // closure would otherwise go stale as activeRoute/following/etc change
-  // (e.g. after an auto-reroute, off-route checks would keep comparing
-  // against the OLD route). Routing every GPS fix through a ref that always
-  // points at the latest onPositionUpdate avoids that without having to
-  // restart the location subscription on every state change.
+  // The watchers below start once, so route every fix through a ref that
+  // always points at the newest handler (otherwise it would keep using the
+  // route/state from the moment navigation started).
   const onPositionUpdateRef = useRef(onPositionUpdate);
   useEffect(() => {
     onPositionUpdateRef.current = onPositionUpdate;
   }, [onPositionUpdate]);
 
   useEffect(() => {
-    let sub;
+    let cancelled = false;
     (async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== "granted") {
@@ -188,17 +460,38 @@ export default function NavigationScreen({ route, navigation }) {
         ]);
         return;
       }
-      sub = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 8 },
+      const gps = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 5 },
         (loc) => onPositionUpdateRef.current(loc)
       );
-      watchRef.current = sub;
+      if (cancelled) gps.remove();
+      else watchRef.current = gps;
+
+      // Phone compass (magnetometer). Works when standing still, where GPS
+      // has no direction of travel. Optional: if the device has no compass
+      // we simply keep using the GPS course.
+      try {
+        const compass = await Location.watchHeadingAsync((h) => {
+          const v = h.trueHeading != null && h.trueHeading >= 0 ? h.trueHeading : h.magHeading;
+          if (v == null || v < 0) return;
+          deviceHeadingRef.current = v;
+          const p = lastPositionRef.current;
+          const movingFast = p && p.speed >= MOVING_SPEED_MS && p.course != null;
+          if (!movingFast) applyHeadingSample(v);
+        });
+        if (cancelled) compass.remove();
+        else headingWatchRef.current = compass;
+      } catch (e) {
+        console.warn("Compass unavailable", e?.message);
+      }
     })();
     return () => {
+      cancelled = true;
       watchRef.current?.remove?.();
+      headingWatchRef.current?.remove?.();
       Speech.stop();
     };
-  }, [navigation]);
+  }, [navigation, applyHeadingSample]);
 
   const onMapMessage = (event) => {
     try {
@@ -206,11 +499,8 @@ export default function NavigationScreen({ route, navigation }) {
       if (msg.type === "ready") {
         mapReadyRef.current = true;
         drawActiveRoute(activeRoute);
-        // Show live traffic coloring right on the route by default while
-        // navigating, whenever a free TomTom key makes it available - this
-        // is the "overlay live traffic on the map" ask; it's just the map's
-        // existing traffic layer, switched on automatically for this screen
-        // instead of requiring a manual toggle.
+        // Show live traffic on the map by default while navigating when a
+        // TomTom key makes it available.
         if (msg.hasTraffic) {
           mapRef.current?.postMessage(JSON.stringify({ type: "setTrafficVisible", visible: true }));
           setTrafficLayerOn(true);
@@ -222,29 +512,23 @@ export default function NavigationScreen({ route, navigation }) {
 
   const recenter = () => {
     setFollowing(true);
-    if (lastPositionRef.current) {
-      mapRef.current?.postMessage(
-        JSON.stringify({
-          type: "showMyLocation",
-          lat: lastPositionRef.current[0],
-          lng: lastPositionRef.current[1],
-          heading,
-          center: true,
-          zoom: 17,
-        })
-      );
-    }
+    postMyLocation({ center: true, zoom: 17 });
   };
 
   const exitNavigation = () => {
     watchRef.current?.remove?.();
+    headingWatchRef.current?.remove?.();
     Speech.stop();
     navigation.goBack();
   };
 
   const currentStep = activeRoute?.steps?.[stepIndex];
   const traveledSoFar = activeRoute ? activeRoute.distanceMeters - remainingMeters : 0;
-  const trafficDelayMin = activeRoute?.trafficDelaySeconds > 60 ? Math.round(activeRoute.trafficDelaySeconds / 60) : 0;
+  const trafficDelayMin =
+    activeRoute?.trafficDelaySeconds > 60 ? Math.round(activeRoute.trafficDelaySeconds / 60) : 0;
+  const nextStopIndex = stops.findIndex((_, i) => !visitedStopsRef.current.has(i));
+  const nextStop = nextStopIndex >= 0 ? stops[nextStopIndex] : null;
+  const compassDeg = heading == null ? 0 : heading;
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
@@ -267,9 +551,7 @@ export default function NavigationScreen({ route, navigation }) {
                   in {formatDistance(Math.max(0, currentStep.offsetMeters - traveledSoFar))}
                 </Text>
               )}
-              {trafficDelayMin > 0 && (
-                <Text style={styles.trafficNote}>🚦 +{trafficDelayMin} min traffic</Text>
-              )}
+              {trafficDelayMin > 0 && <Text style={styles.trafficNote}>🚦 +{trafficDelayMin} min traffic</Text>}
             </View>
           </>
         )}
@@ -287,15 +569,22 @@ export default function NavigationScreen({ route, navigation }) {
           </TouchableOpacity>
         )}
 
-        {/* Right-side stack, positioned below the map's own Street/Terrain/
-            Cycle layer control (top-right, drawn inside the WebView) so
-            nothing overlaps it. */}
+        {/* Right-side stack sits below the map's own layer switcher. */}
         <TouchableOpacity style={styles.voiceBtn} onPress={() => setVoiceOn((v) => !v)}>
           <Text style={styles.voiceBtnIcon}>{voiceOn ? "🔊" : "🔇"}</Text>
         </TouchableOpacity>
+
         <View style={styles.compassBtn} pointerEvents="none">
-          <Text style={[styles.compassArrow, { transform: [{ rotate: `${-heading}deg` }] }]}>⬆️</Text>
-          <Text style={styles.compassLabel}>N</Text>
+          <View style={[styles.compassDial, { transform: [{ rotate: `${-compassDeg}deg` }] }]}>
+            <Text style={styles.compassN}>N</Text>
+            <View style={styles.needleNorth} />
+            <View style={styles.needleSouth} />
+          </View>
+        </View>
+        <View style={styles.compassLabel} pointerEvents="none">
+          <Text style={styles.compassLabelText}>
+            {heading == null ? "--" : `${Math.round(compassDeg)}° ${cardinal(compassDeg)}`}
+          </Text>
         </View>
 
         {!following && (
@@ -310,6 +599,34 @@ export default function NavigationScreen({ route, navigation }) {
           </View>
         )}
       </View>
+
+      {betterRoute && (
+        <View style={styles.betterBar}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.betterTitle}>Faster route available</Text>
+            <Text style={styles.betterSub}>
+              Saves about {Math.max(1, Math.round(betterRoute.savingSeconds / 60))} min
+            </Text>
+          </View>
+          <TouchableOpacity style={styles.betterSwitch} onPress={acceptBetterRoute}>
+            <Text style={styles.betterSwitchText}>Switch</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.betterDismiss} onPress={dismissBetterRoute}>
+            <Text style={styles.betterDismissText}>Keep</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {nextStop && !arrived && (
+        <View style={styles.stopBar}>
+          <Text style={styles.stopBarText} numberOfLines={1}>
+            🟠 Stop {nextStopIndex + 1} of {stops.length}: {nextStop.label}
+          </Text>
+          <TouchableOpacity onPress={skipNextStop}>
+            <Text style={styles.stopSkip}>Skip</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {showAlternates && (
         <View style={styles.alternatesBar}>
@@ -350,11 +667,7 @@ export default function NavigationScreen({ route, navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#0F5F82" },
-  instructionBanner: {
-    backgroundColor: "#0F5F82",
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-  },
+  instructionBanner: { backgroundColor: "#0F5F82", paddingHorizontal: 18, paddingVertical: 14 },
   instructionText: { color: "#fff", fontSize: 19, fontWeight: "800" },
   instructionMetaRow: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 2 },
   instructionMeta: { color: "#CFE3EA", fontSize: 13 },
@@ -363,7 +676,6 @@ const styles = StyleSheet.create({
   recalcText: { color: "#fff", fontSize: 15, fontWeight: "700" },
   mapWrap: { flex: 1, position: "relative" },
 
-  // Top-left column: Exit, then Routes stacked below it.
   exitBtn: {
     position: "absolute", top: 10, left: 10, backgroundColor: "#fff",
     paddingHorizontal: 12, paddingVertical: 8, borderRadius: 18, elevation: 4,
@@ -375,34 +687,63 @@ const styles = StyleSheet.create({
   },
   altBtnText: { color: "#0F5F82", fontWeight: "800", fontSize: 12 },
 
-  // Top-right column: the map's own layer-switcher renders here too (inside
-  // the WebView) - Voice and the compass sit below it, not on top of it.
   voiceBtn: {
     position: "absolute", top: 54, right: 10, backgroundColor: "#fff",
     width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", elevation: 4,
   },
   voiceBtnIcon: { fontSize: 16 },
-  compassBtn: {
-    position: "absolute", top: 100, right: 10, backgroundColor: "#fff",
-    width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", elevation: 4,
-  },
-  compassArrow: { fontSize: 16, lineHeight: 16 },
-  compassLabel: { fontSize: 7, fontWeight: "800", color: "#D64545", marginTop: -2 },
 
-  // Bottom-right: Recenter (Google-style "locate me" target), above the
-  // bottom bar. The map's own zoom +/- control renders bottom-left.
+  // Compass: a dial that turns opposite to the heading so the red needle
+  // always points to north.
+  compassBtn: {
+    position: "absolute", top: 100, right: 6, backgroundColor: "#fff",
+    width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", elevation: 4,
+  },
+  compassDial: { width: 42, height: 42, alignItems: "center" },
+  compassN: { fontSize: 8, fontWeight: "900", color: "#D64545", height: 10, lineHeight: 10 },
+  needleNorth: {
+    width: 0, height: 0, borderLeftWidth: 5, borderRightWidth: 5, borderBottomWidth: 14,
+    borderLeftColor: "transparent", borderRightColor: "transparent", borderBottomColor: "#D64545",
+  },
+  needleSouth: {
+    width: 0, height: 0, borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 14,
+    borderLeftColor: "transparent", borderRightColor: "transparent", borderTopColor: "#9AA5AA",
+  },
+  compassLabel: {
+    position: "absolute", top: 150, right: 6, backgroundColor: "rgba(15,95,130,0.92)",
+    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8,
+  },
+  compassLabelText: { color: "#fff", fontSize: 9, fontWeight: "800" },
+
   recenterBtn: {
     position: "absolute", bottom: 14, right: 10, backgroundColor: "#fff",
     width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center",
     elevation: 4, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 4, shadowOffset: { width: 0, height: 2 },
   },
   recenterBtnIcon: { fontSize: 18 },
-
   trafficBadge: {
     position: "absolute", bottom: 14, left: 70, backgroundColor: "rgba(15,95,130,0.9)",
     paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12,
   },
   trafficBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
+
+  betterBar: {
+    backgroundColor: "#FFF6DA", flexDirection: "row", alignItems: "center", gap: 8,
+    paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: 1, borderTopColor: "#F0DFA6",
+  },
+  betterTitle: { fontSize: 13, fontWeight: "800", color: "#7A5A00" },
+  betterSub: { fontSize: 11, color: "#7A5A00" },
+  betterSwitch: { backgroundColor: "#0A847A", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  betterSwitchText: { color: "#fff", fontWeight: "800", fontSize: 12 },
+  betterDismiss: { paddingHorizontal: 10, paddingVertical: 8 },
+  betterDismissText: { color: "#7A5A00", fontWeight: "700", fontSize: 12 },
+
+  stopBar: {
+    backgroundColor: "#FFF1DC", flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+    paddingHorizontal: 14, paddingVertical: 8, borderTopWidth: 1, borderTopColor: "#F3D9AE",
+  },
+  stopBarText: { flex: 1, fontSize: 12, fontWeight: "700", color: "#8A5200" },
+  stopSkip: { color: "#D64545", fontWeight: "800", fontSize: 12, paddingLeft: 12 },
 
   alternatesBar: { backgroundColor: "#fff", paddingVertical: 8, borderTopWidth: 1, borderTopColor: "#eee" },
   altCard: {

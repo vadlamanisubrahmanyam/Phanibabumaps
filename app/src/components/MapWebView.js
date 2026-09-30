@@ -59,6 +59,7 @@ function buildHtml(tomtomKey) {
     L.control.layers(baseLayers, overlays, { collapsed: true, position: 'topright' }).addTo(map);
 
     let fromMarker = null, toMarker = null, routeLine = null, myLocationMarker = null;
+    let waypointMarkers = [];
     const memberMarkers = {};
     let routeOptionLayers = {};
 
@@ -78,10 +79,28 @@ function buildHtml(tomtomKey) {
     const ROUTE_COLORS = { car: '#0A847A', twowheeler: '#7A3FA0', walking: '#D64545' };
     const MODE_EMOJI = { car: '\uD83D\uDE97', twowheeler: '\uD83D\uDEF5', walking: '\uD83D\uDEB6' };
 
-    function setFromTo(from, to, mode) {
+    // Numbered orange circle for each intermediate stop.
+    function stopIcon(n) {
+      return L.divIcon({
+        className: '',
+        html: '<div style="background:#E08A00;color:#fff;width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.45);font:700 12px/18px sans-serif;text-align:center;">' + n + '</div>',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+      });
+    }
+
+    function setFromTo(from, to, mode, waypoints) {
       if (fromMarker) { map.removeLayer(fromMarker); fromMarker = null; }
       if (toMarker) { map.removeLayer(toMarker); toMarker = null; }
+      waypointMarkers.forEach(function(m) { map.removeLayer(m); });
+      waypointMarkers = [];
       const bounds = [];
+      (waypoints || []).forEach(function(w, i) {
+        if (!w) return;
+        waypointMarkers.push(L.marker([w.lat, w.lng], { icon: stopIcon(i + 1) }).addTo(map)
+          .bindPopup('Stop ' + (i + 1) + ': ' + (w.label || '')));
+        bounds.push([w.lat, w.lng]);
+      });
       if (from) {
         fromMarker = L.marker([from.lat, from.lng], { icon: pinIcon('#0F5F82') }).addTo(map)
           .bindPopup(from.label || 'From');
@@ -97,7 +116,7 @@ function buildHtml(tomtomKey) {
           .bindPopup((emoji ? emoji + ' ' : '') + (to.label || 'To'));
         bounds.push([to.lat, to.lng]);
       }
-      if (bounds.length === 2) map.fitBounds(bounds, { padding: [60, 60] });
+      if (bounds.length >= 2) map.fitBounds(bounds, { padding: [60, 60] });
       else if (bounds.length === 1) map.setView(bounds[0], 15);
     }
 
@@ -144,19 +163,38 @@ function buildHtml(tomtomKey) {
       if (allPoints.length > 1) map.fitBounds(L.latLngBounds(allPoints), { padding: [60, 60] });
     }
 
-    // "You are here" - a distinct blue dot (with a heading arrow once known),
-    // separate from the From/To pins, matching the usual maps-app convention.
-    function showMyLocation(lat, lng, opts) {
-      opts = opts || {};
-      if (myLocationMarker) { map.removeLayer(myLocationMarker); myLocationMarker = null; }
-      const html = (opts.heading || opts.heading === 0)
+    // "You are here". On the Home map it is the small blue dot; during
+    // navigation (opts.nav) it is a large blue disc with a white heading
+    // arrow that rotates with the direction of travel. The marker is updated
+    // in place, and the map only changes zoom when a zoom is explicitly
+    // requested - so pinching to zoom while following is no longer undone by
+    // the next GPS fix.
+    function myLocationIcon(opts) {
+      if (opts.nav) {
+        const h = (opts.heading || opts.heading === 0) ? opts.heading : 0;
+        const html = '<div style="width:64px;height:64px;position:relative;">'
+          + '<div style="position:absolute;top:0;left:0;width:64px;height:64px;border-radius:50%;background:rgba(26,115,232,0.20);"></div>'
+          + '<svg width="64" height="64" viewBox="0 0 64 64" style="position:absolute;top:0;left:0;transform:rotate(' + h + 'deg);filter:drop-shadow(0 2px 3px rgba(0,0,0,0.45));">'
+          + '<circle cx="32" cy="32" r="20" fill="#1A73E8" stroke="#ffffff" stroke-width="4"/>'
+          + '<path d="M32 12 L43 44 L32 37 L21 44 Z" fill="#ffffff"/></svg></div>';
+        return L.divIcon({ className: '', html: html, iconSize: [64, 64], iconAnchor: [32, 32] });
+      }
+      const html2 = (opts.heading || opts.heading === 0)
         ? '<div style="width:0;height:0;margin:6px;border-left:8px solid transparent;border-right:8px solid transparent;border-bottom:18px solid #1A73E8;transform:rotate(' + opts.heading + 'deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,0.45));"></div>'
         : '<div style="width:16px;height:16px;border-radius:50%;background:#1A73E8;border:3px solid #fff;box-shadow:0 0 0 6px rgba(26,115,232,0.28);"></div>';
-      myLocationMarker = L.marker([lat, lng], {
-        icon: L.divIcon({ className: '', html, iconSize: [26, 26], iconAnchor: [13, 13] }),
-        zIndexOffset: 1000,
-      }).addTo(map);
-      if (opts.center) map.setView([lat, lng], opts.zoom || Math.max(map.getZoom(), 16));
+      return L.divIcon({ className: '', html: html2, iconSize: [26, 26], iconAnchor: [13, 13] });
+    }
+
+    function showMyLocation(lat, lng, opts) {
+      opts = opts || {};
+      const icon = myLocationIcon(opts);
+      if (myLocationMarker) {
+        myLocationMarker.setLatLng([lat, lng]);
+        myLocationMarker.setIcon(icon);
+      } else {
+        myLocationMarker = L.marker([lat, lng], { icon: icon, zIndexOffset: 1000 }).addTo(map);
+      }
+      if (opts.center) map.setView([lat, lng], opts.zoom || map.getZoom());
     }
 
     function upsertMember(member) {
@@ -207,7 +245,7 @@ function buildHtml(tomtomKey) {
     function handleMessage(event) {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'setFromTo') setFromTo(msg.from, msg.to);
+        if (msg.type === 'setFromTo') setFromTo(msg.from, msg.to, msg.mode, msg.waypoints);
         if (msg.type === 'setRoute') setRoute(msg.points, msg.mode);
         if (msg.type === 'clearRoute') clearRoute();
         if (msg.type === 'setRouteOptions') setRouteOptions(msg.routes || [], msg.selectedId);
@@ -216,7 +254,7 @@ function buildHtml(tomtomKey) {
         if (msg.type === 'centerOn') map.setView([msg.lat, msg.lng], msg.zoom || 15);
         if (msg.type === 'setBaseLayer') setBaseLayer(msg.layer);
         if (msg.type === 'setTrafficVisible') setTrafficVisible(msg.visible);
-        if (msg.type === 'showMyLocation') showMyLocation(msg.lat, msg.lng, { heading: msg.heading, center: msg.center, zoom: msg.zoom });
+        if (msg.type === 'showMyLocation') showMyLocation(msg.lat, msg.lng, { heading: msg.heading, center: msg.center, zoom: msg.zoom, nav: msg.nav });
       } catch (e) {}
     }
 
@@ -230,7 +268,7 @@ function buildHtml(tomtomKey) {
 /**
  * Thin wrapper around a Leaflet map running inside a WebView. Talk to it by
  * calling ref.current.postMessage(JSON.stringify({...})) with one of:
- *   { type: 'setFromTo', from, to }
+ *   { type: 'setFromTo', from, to, mode?, waypoints? }
  *   { type: 'setRoute', points, mode }                          - single active route (navigation)
  *   { type: 'clearRoute' }
  *   { type: 'setRouteOptions', routes: [...], selectedId }      - multi-route preview (route picker)
@@ -239,7 +277,7 @@ function buildHtml(tomtomKey) {
  *   { type: 'centerOn', lat, lng, zoom }
  *   { type: 'setBaseLayer', layer: 'Street' | 'Terrain' | 'Cycle' }
  *   { type: 'setTrafficVisible', visible }
- *   { type: 'showMyLocation', lat, lng, heading?, center?, zoom? }  - "you are here" dot/arrow
+ *   { type: 'showMyLocation', lat, lng, heading?, center?, zoom?, nav? }  - "you are here" (nav: large arrow)
  *
  * It also SENDS messages up via onMessage, notably:
  *   { type: 'ready', hasTraffic }

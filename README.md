@@ -133,7 +133,31 @@ has a value — clears both fields, drops any route options, and clears the
 pins/route off the map, without touching your selected travel mode or toll
 preference.
 
-### Route picking & map polish (latest)
+### Stops, navigation marker, compass & smarter rerouting (latest)
+- **Add stops** — an "Add stop" link under the To field adds up to 3
+  intermediate stops (each with the same search box), shown as numbered
+  orange markers on the map; also reachable by tapping the map with no
+  field focused ("Add as stop"). Providers only offer alternate routes for
+  plain A→B trips, so a route with stops returns a single option — a
+  provider limitation, not a bug. During navigation, a bar shows the next
+  stop with a Skip button, and each is marked reached within 40 m.
+- **Bigger, steadier navigation marker** — a 64px blue disc with a heading
+  arrow, updated in place instead of being redrawn every GPS fix (no more
+  flicker), and the map no longer force-resets your zoom on every update.
+- **Compass fixed** — it previously relied only on GPS course, which doesn't
+  exist while stationary or moving slowly. It now blends GPS course (when
+  moving ≥2 m/s) with the phone's actual compass (when slow/stopped), smooths
+  the readings, and shows a proper needle dial plus a "45° NE"-style label —
+  instead of a static emoji that didn't track anything.
+- **Smarter rerouting** — off-route thresholds are tighter and now scale
+  with GPS accuracy (so a weak fix isn't mistaken for a wrong turn); if you
+  take a road that matches one of the *other* routes already fetched (e.g.
+  an alternate), navigation switches to it instantly with no recalculation
+  delay; wrong-way driving is detected directly (heading vs. route bearing,
+  not just distance); and every ~90 seconds a check runs for a meaningfully
+  faster route from your current spot, offering "Switch" without forcing it.
+
+### Route picking & map polish
 - **Favorites/frequent places jump straight to "To"** — tap any saved or
   frequent place on the Saved Places screen and it's applied as your
   destination immediately (defaults to To, since that's the far more common
@@ -158,7 +182,7 @@ preference.
   "estimate, no live traffic" on their card so it's clear when a number is a
   heuristic rather than a live figure.
 
-### Navigation polish (latest)
+### Navigation polish
 - **Screen stays on during navigation** — the phone won't auto-lock while
   the Navigation screen is open (`expo-keep-awake`), and reverts to normal
   behavior the moment you exit.

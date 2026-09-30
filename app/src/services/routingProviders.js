@@ -90,13 +90,15 @@ function formatTomTomInstruction(instr) {
   return instr.message || instr.instruction || "Continue";
 }
 
-async function tomtomRequest(from, to, mode, { avoid } = {}) {
+async function tomtomRequest(from, to, mode, { avoid, waypoints = [], heading = null } = {}) {
   const travelMode = TOMTOM_TRAVEL_MODE[mode] || "car";
   const params = new URLSearchParams({
     key: TOMTOM_API_KEY,
     routeType: "fastest",
     travelMode,
-    maxAlternatives: avoid ? "0" : "2",
+    // Alternatives aren't offered for multi-stop trips (providers only
+    // support them for a plain A->B route), so stops => a single route.
+    maxAlternatives: avoid || waypoints.length ? "0" : "2",
     instructionsType: "text",
     language: "en-US",
     computeTravelTimeFor: "all",
@@ -105,8 +107,14 @@ async function tomtomRequest(from, to, mode, { avoid } = {}) {
     params.set("traffic", "true");
   }
   if (avoid) params.set("avoid", avoid);
+  // Direction of travel, so a reroute started while already moving doesn't
+  // send you back the way you came (only meaningful for vehicles).
+  if (heading != null && travelMode !== "pedestrian") {
+    params.set("vehicleHeading", String(Math.round(((heading % 360) + 360) % 360)));
+  }
 
-  const url = `${TOMTOM_BASE}/calculateRoute/${from.lat},${from.lng}:${to.lat},${to.lng}/json?${params.toString()}`;
+  const stops = [from, ...waypoints, to].map((p) => `${p.lat},${p.lng}`).join(":");
+  const url = `${TOMTOM_BASE}/calculateRoute/${stops}/json?${params.toString()}`;
   const data = await fetchJsonWithRetry(url);
   if (!data.routes || data.routes.length === 0) throw new Error("No TomTom route found");
   return data.routes;
@@ -136,15 +144,15 @@ function normalizeTomTomRoute(route, label, mode, { avoidsTolls = false } = {}) 
   };
 }
 
-async function getTomTomRoutes(from, to, mode, { avoidTolls } = {}) {
+async function getTomTomRoutes(from, to, mode, { avoidTolls, waypoints, heading } = {}) {
   const options = [];
-  const plain = await tomtomRequest(from, to, mode);
+  const plain = await tomtomRequest(from, to, mode, { waypoints, heading });
   plain.forEach((r, i) =>
     options.push(normalizeTomTomRoute(r, i === 0 ? "Fastest" : `Alternate ${i}`, mode))
   );
   if (avoidTolls && mode !== TRAVEL_MODES.WALKING) {
     try {
-      const tollFree = await tomtomRequest(from, to, mode, { avoid: "tollRoads" });
+      const tollFree = await tomtomRequest(from, to, mode, { avoid: "tollRoads", waypoints, heading });
       options.push(normalizeTomTomRoute(tollFree[0], "No tolls", mode, { avoidsTolls: true }));
     } catch (e) {
       // Not fatal - the fastest/alternate options above are still valid.
@@ -170,16 +178,14 @@ function formatOrsStep(step) {
   return step.instruction || "Continue";
 }
 
-async function orsRequest(from, to, mode, { avoidTolls, alternatives } = {}) {
+async function orsRequest(from, to, mode, { avoidTolls, alternatives, waypoints = [] } = {}) {
   const profile = ORS_PROFILE[mode] || "driving-car";
   const body = {
-    coordinates: [
-      [from.lng, from.lat],
-      [to.lng, to.lat],
-    ],
+    coordinates: [from, ...waypoints, to].map((p) => [p.lng, p.lat]),
     instructions: true,
   };
-  if (alternatives && profile === "driving-car") {
+  // ORS only supports alternative routes for exactly two coordinates.
+  if (alternatives && profile === "driving-car" && waypoints.length === 0) {
     body.alternative_routes = { target_count: 3, share_factor: 0.6 };
   }
   if (avoidTolls && profile === "driving-car") {
@@ -227,15 +233,15 @@ function normalizeOrsFeature(feature, label, mode, { avoidsTolls = false, approx
   };
 }
 
-async function getOrsRoutes(from, to, mode, { avoidTolls } = {}) {
+async function getOrsRoutes(from, to, mode, { avoidTolls, waypoints } = {}) {
   const options = [];
-  const plain = await orsRequest(from, to, mode, { alternatives: true });
+  const plain = await orsRequest(from, to, mode, { alternatives: true, waypoints });
   plain.forEach((f, i) =>
     options.push(normalizeOrsFeature(f, i === 0 ? "Fastest" : `Alternate ${i}`, mode))
   );
   if (avoidTolls && mode !== TRAVEL_MODES.WALKING) {
     try {
-      const tollFree = await orsRequest(from, to, mode, { avoidTolls: true });
+      const tollFree = await orsRequest(from, to, mode, { avoidTolls: true, waypoints });
       options.push(normalizeOrsFeature(tollFree[0], "No tolls", mode, { avoidsTolls: true }));
     } catch (e) {
       console.warn("ORS toll-free route failed", e?.message);
@@ -277,9 +283,11 @@ function formatOsrmStep(step) {
   return step.name ? `${base} onto ${step.name}` : base;
 }
 
-async function osrmRequest(from, to) {
-  const coords = `${from.lng},${from.lat};${to.lng},${to.lat}`;
-  const url = `${OSRM_BASE}/route/v1/driving/${coords}?alternatives=true&steps=true&geometries=geojson&overview=full`;
+async function osrmRequest(from, to, waypoints = []) {
+  const coords = [from, ...waypoints, to].map((p) => `${p.lng},${p.lat}`).join(";");
+  // OSRM can't return alternatives when there are intermediate stops.
+  const alternatives = waypoints.length ? "false" : "true";
+  const url = `${OSRM_BASE}/route/v1/driving/${coords}?alternatives=${alternatives}&steps=true&geometries=geojson&overview=full`;
   const data = await fetchJsonWithRetry(url, undefined, 1);
   if (!data.routes || data.routes.length === 0) throw new Error("No route found");
   return data.routes;
@@ -317,9 +325,9 @@ function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
   };
 }
 
-async function getOsrmRoutes(from, to, mode) {
+async function getOsrmRoutes(from, to, mode, { waypoints } = {}) {
   const approximated = mode === TRAVEL_MODES.WALKING;
-  const routes = await osrmRequest(from, to);
+  const routes = await osrmRequest(from, to, waypoints);
   return routes.map((r, i) =>
     normalizeOsrmRoute(r, i === 0 ? "Fastest" : `Alternate ${i}`, mode, { approximated })
   );
@@ -336,13 +344,25 @@ async function getOsrmRoutes(from, to, mode) {
  * what prevents one flaky free service from making routing "just fail".
  *
  *   getRoutes(from, to, 'car', { avoidTolls: true })
+ *
+ * Options:
+ *   avoidTolls  - also request a toll-free option (TomTom / ORS only)
+ *   waypoints   - ordered intermediate stops [{lat,lng}, ...]; multi-stop
+ *                 trips return a single route (no alternates)
+ *   heading     - current direction of travel in degrees, used when
+ *                 rerouting mid-drive (TomTom only)
  */
-export async function getRoutes(from, to, mode = TRAVEL_MODES.CAR, { avoidTolls = false } = {}) {
+export async function getRoutes(
+  from,
+  to,
+  mode = TRAVEL_MODES.CAR,
+  { avoidTolls = false, waypoints = [], heading = null } = {}
+) {
   const errors = [];
 
   if (TOMTOM_API_KEY) {
     try {
-      const routes = await getTomTomRoutes(from, to, mode, { avoidTolls });
+      const routes = await getTomTomRoutes(from, to, mode, { avoidTolls, waypoints, heading });
       if (routes.length) return routes;
     } catch (e) {
       errors.push(`TomTom: ${e.message}`);
@@ -351,7 +371,7 @@ export async function getRoutes(from, to, mode = TRAVEL_MODES.CAR, { avoidTolls 
 
   if (ORS_API_KEY) {
     try {
-      const routes = await getOrsRoutes(from, to, mode, { avoidTolls });
+      const routes = await getOrsRoutes(from, to, mode, { avoidTolls, waypoints });
       if (routes.length) return routes;
     } catch (e) {
       errors.push(`OpenRouteService: ${e.message}`);
@@ -359,7 +379,7 @@ export async function getRoutes(from, to, mode = TRAVEL_MODES.CAR, { avoidTolls 
   }
 
   try {
-    const routes = await getOsrmRoutes(from, to, mode);
+    const routes = await getOsrmRoutes(from, to, mode, { waypoints });
     if (routes.length) return routes;
   } catch (e) {
     errors.push(`OSRM: ${e.message}`);

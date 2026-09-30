@@ -27,6 +27,8 @@ import { TOMTOM_API_KEY } from "../services/mapProvidersConfig";
 
 const FIELD_FROM = "from";
 const FIELD_TO = "to";
+const MAX_STOPS = 3; // intermediate stops between From and To
+const stopField = (id) => `stop:${id}`;
 
 const MODE_TABS = [
   { key: TRAVEL_MODES.WALKING, label: "🚶 Walk" },
@@ -46,6 +48,7 @@ export default function HomeMapScreen({ navigation, route }) {
   const [to, setTo] = useState(null);
   const [fromText, setFromText] = useState("");
   const [toText, setToText] = useState("");
+  const [stops, setStops] = useState([]); // [{id, text, place|null}] intermediate stops, in order
   const [activeField, setActiveField] = useState(null);
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
@@ -120,8 +123,39 @@ export default function HomeMapScreen({ navigation, route }) {
     runSearch(text);
   };
 
+  const onChangeStopText = (id, text) => {
+    // Editing the text invalidates the previously picked place until a new
+    // suggestion is chosen.
+    setStops((list) => list.map((s) => (s.id === id ? { ...s, text, place: null } : s)));
+    setActiveField(stopField(id));
+    runSearch(text);
+  };
+
+  const addStop = (place = null) => {
+    if (stops.length >= MAX_STOPS) {
+      Alert.alert("Stop limit", `You can add up to ${MAX_STOPS} stops.`);
+      return;
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setStops((list) => [...list, { id, text: place ? place.label : "", place }]);
+    setRouteOptions([]);
+    setSelectedRouteId(null);
+    setFewOptionsNote(false);
+    if (!place) setActiveField(stopField(id));
+  };
+
+  const removeStop = (id) => {
+    setStops((list) => list.filter((s) => s.id !== id));
+    setResults([]);
+    setActiveField(null);
+    clearRoutes();
+  };
+
   const applyPlace = useCallback((place, field) => {
-    if (field === FIELD_FROM) {
+    if (typeof field === "string" && field.startsWith("stop:")) {
+      const id = field.slice(5);
+      setStops((list) => list.map((s) => (s.id === id ? { ...s, text: place.label, place } : s)));
+    } else if (field === FIELD_FROM) {
       setFrom(place);
       setFromText(place.label);
     } else {
@@ -138,9 +172,10 @@ export default function HomeMapScreen({ navigation, route }) {
 
   useEffect(() => {
     if (mapReady) {
-      mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to, mode: travelMode }));
+      const waypoints = stops.filter((s) => s.place).map((s) => s.place);
+      mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from, to, mode: travelMode, waypoints }));
     }
-  }, [from, to, mapReady, travelMode]);
+  }, [from, to, stops, mapReady, travelMode]);
 
   // Picking a favorite on the Saved Places screen navigates back here with
   // these params - land it in the requested field (defaulting to To, since
@@ -200,6 +235,7 @@ export default function HomeMapScreen({ navigation, route }) {
     const oldFrom = from, oldFromText = fromText;
     setFrom(to); setFromText(toText);
     setTo(oldFrom); setToText(oldFromText);
+    setStops((list) => [...list].reverse()); // stops are visited in the opposite order now
     setRouteOptions([]);
     setSelectedRouteId(null);
     setFewOptionsNote(false);
@@ -215,9 +251,15 @@ export default function HomeMapScreen({ navigation, route }) {
         Alert.alert("Missing locations", "Pick both a From and a To location first.");
         return;
       }
+      const unresolved = stops.filter((s) => !s.place && s.text.trim());
+      if (unresolved.length) {
+        Alert.alert("Stop not chosen", "Pick a suggestion for each stop you typed, or remove it.");
+        return;
+      }
+      const waypoints = stops.filter((s) => s.place).map((s) => s.place);
       setRouting(true);
       try {
-        const routes = await getRoutes(from, to, mode, { avoidTolls: tolls });
+        const routes = await getRoutes(from, to, mode, { avoidTolls: tolls, waypoints });
         setRouteOptions(routes);
         const preferred = routes.find((r) => r.label === "Fastest") || routes[0];
         setSelectedRouteId(preferred.id);
@@ -227,7 +269,7 @@ export default function HomeMapScreen({ navigation, route }) {
         // just isn't a free, keyless way to get more alternates or a live-
         // traffic-based time for this trip - not a bug in the app. Surface
         // that plainly instead of leaving it looking broken.
-        setFewOptionsNote(routes.length === 1 && routes[0].provider === "osrm");
+        setFewOptionsNote(routes.length === 1 && routes[0].provider === "osrm" && waypoints.length === 0);
       } catch (e) {
         setRouteOptions([]);
         setSelectedRouteId(null);
@@ -238,7 +280,7 @@ export default function HomeMapScreen({ navigation, route }) {
         setRouting(false);
       }
     },
-    [from, to, travelMode, avoidTolls]
+    [from, to, stops, travelMode, avoidTolls]
   );
 
   const onSelectMode = (mode) => {
@@ -285,6 +327,7 @@ export default function HomeMapScreen({ navigation, route }) {
       routes: routeOptions,
       selectedId: selectedRouteId,
       destination: to,
+      waypoints: stops.filter((s) => s.place).map((s) => s.place),
       mode: travelMode,
     });
   };
@@ -294,10 +337,11 @@ export default function HomeMapScreen({ navigation, route }) {
     setTo(null);
     setFromText("");
     setToText("");
+    setStops([]);
     setResults([]);
     setActiveField(null);
     clearRoutes();
-    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: null, mode: travelMode }));
+    mapRef.current?.postMessage(JSON.stringify({ type: "setFromTo", from: null, to: null, mode: travelMode, waypoints: [] }));
   };
 
   const LAYER_CYCLE = ["Street", "Terrain", "Cycle"];
@@ -348,11 +392,18 @@ export default function HomeMapScreen({ navigation, route }) {
             } else {
               // Nothing focused: point-on-the-map like Google - ask which
               // field this pin should become instead of guessing.
-              Alert.alert(place.label, place.address, [
-                { text: "Cancel", style: "cancel" },
-                { text: "Set as From", onPress: () => applyPlace(place, FIELD_FROM) },
-                { text: "Set as To", onPress: () => applyPlace(place, FIELD_TO) },
-              ]);
+              // Android shows at most three buttons, so there is no explicit
+              // Cancel - tapping outside the dialog dismisses it.
+              Alert.alert(
+                place.label,
+                place.address,
+                [
+                  { text: "Set as From", onPress: () => applyPlace(place, FIELD_FROM) },
+                  { text: "Set as To", onPress: () => applyPlace(place, FIELD_TO) },
+                  { text: "Add as stop", onPress: () => addStop(place) },
+                ],
+                { cancelable: true }
+              );
             }
           });
       }
@@ -402,7 +453,7 @@ export default function HomeMapScreen({ navigation, route }) {
         <Text style={styles.creditLine}>Developed by Subrahmanyam</Text>
 
         <View style={styles.inputsCard}>
-          {(from || to || fromText || toText) && (
+          {(from || to || fromText || toText || stops.length > 0) && (
             <TouchableOpacity style={styles.resetRow} onPress={resetLocations}>
               <Text style={styles.resetBtnText}>✕ Reset From/To</Text>
             </TouchableOpacity>
@@ -420,6 +471,23 @@ export default function HomeMapScreen({ navigation, route }) {
               <Text style={styles.smallBtnText}>Use current</Text>
             </TouchableOpacity>
           </View>
+          {stops.map((stop, idx) => (
+            <View key={stop.id} style={styles.inputRow}>
+              <View style={styles.stopBadge}>
+                <Text style={styles.stopBadgeText}>{idx + 1}</Text>
+              </View>
+              <TextInput
+                style={styles.input}
+                placeholder={`Stop ${idx + 1}`}
+                value={stop.text}
+                onChangeText={(t) => onChangeStopText(stop.id, t)}
+                onFocus={() => setActiveField(stopField(stop.id))}
+              />
+              <TouchableOpacity style={styles.smallBtn} onPress={() => removeStop(stop.id)}>
+                <Text style={styles.smallBtnText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
           <View style={styles.inputRow}>
             <View style={[styles.dot, { backgroundColor: "#FFCD3C" }]} />
             <TextInput
@@ -433,6 +501,11 @@ export default function HomeMapScreen({ navigation, route }) {
               <Text style={styles.smallBtnText}>Swap</Text>
             </TouchableOpacity>
           </View>
+          {stops.length < MAX_STOPS && (
+            <TouchableOpacity style={styles.addStopRow} onPress={() => addStop()}>
+              <Text style={styles.addStopText}>＋ Add stop</Text>
+            </TouchableOpacity>
+          )}
           {renderResults()}
         </View>
 
@@ -591,6 +664,13 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 10,
   },
+  stopBadge: {
+    width: 16, height: 16, borderRadius: 8, backgroundColor: "#E08A00",
+    alignItems: "center", justifyContent: "center", marginRight: 6,
+  },
+  stopBadgeText: { color: "#fff", fontSize: 10, fontWeight: "800" },
+  addStopRow: { alignSelf: "flex-start", paddingVertical: 4, paddingHorizontal: 2 },
+  addStopText: { color: "#0A847A", fontSize: 12, fontWeight: "700" },
   resetRow: { alignSelf: "flex-end", marginBottom: 2 },
   resetBtnText: { color: "#D64545", fontSize: 10, fontWeight: "700" },
   inputRow: { flexDirection: "row", alignItems: "center", paddingVertical: 4 },

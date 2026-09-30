@@ -75,3 +75,18 @@ export function totalRouteLengthMeters(points) {
   }
   return total;
 }
+
+/** Initial compass bearing (0-360, clockwise from north) from point a to b. */
+export function bearingDegrees([lat1, lng1], [lat2, lng2]) {
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dLng = toRad(lng2 - lng1);
+  const y = Math.sin(dLng) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLng);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** Signed shortest rotation (-180..180) needed to go from angle a to angle b. */
+export function angleDiffDegrees(a, b) {
+  return ((b - a + 540) % 360) - 180;
+}

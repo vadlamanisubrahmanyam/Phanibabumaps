@@ -25,5 +25,5 @@
 //   TomTom:            https://developer.tomtom.com  (free tier: 2,500 requests/day)
 //   OpenRouteService:   https://openrouteservice.org/dev  (free tier: 2,000 requests/day)
 
-export const TOMTOM_API_KEY = "KpO3GtyO3uGLC46FSe0imWOMtXa9J0VI"; // e.g. "AbCdEf123..."
-export const ORS_API_KEY = "eyJvcmciOiI1YjNjZTM1OTc4NTExMTAwMDFjZjYyNDgiLCJpZCI6IjEyZGNmODNiMjU0YjQxNGVhOWVlYTM5ZWFlODQ5MDE1IiwiaCI6Im11cm11cjY0In0="; // e.g. "5b3ce3597851110001cf6248..."
+export const TOMTOM_API_KEY = ""; // e.g. "AbCdEf123..."
+export const ORS_API_KEY = ""; // e.g. "5b3ce3597851110001cf6248..."
