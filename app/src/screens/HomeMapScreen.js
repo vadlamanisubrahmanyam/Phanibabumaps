@@ -151,6 +151,52 @@ export default function HomeMapScreen({ navigation, route }) {
     clearRoutes();
   };
 
+  // Reordering, like Google's stop editor: any stop can move up/down past
+  // its neighbours, and the last stop can move past the destination itself -
+  // swapping places with To, so what used to be a waypoint becomes the new
+  // destination and the old destination becomes the last stop.
+  const swapStopWithDestination = (index) => {
+    setStops((list) => {
+      const stop = list[index];
+      const next = [...list];
+      next[index] = { ...stop, text: toText, place: to };
+      return next;
+    });
+    setTo(stops[index].place);
+    setToText(stops[index].text);
+  };
+
+  const moveStopUp = (index) => {
+    if (index === 0) return; // From is fixed as the starting point
+    setStops((list) => {
+      const next = [...list];
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+      return next;
+    });
+    clearRoutes();
+  };
+
+  const moveStopDown = (index) => {
+    if (index === stops.length - 1) {
+      swapStopWithDestination(index);
+    } else {
+      setStops((list) => {
+        const next = [...list];
+        [next[index], next[index + 1]] = [next[index + 1], next[index]];
+        return next;
+      });
+    }
+    clearRoutes();
+  };
+
+  // On the To row: moving "up" means swapping with the last stop, the
+  // mirror image of a last stop moving "down" into the destination slot.
+  const moveDestinationUp = () => {
+    if (stops.length === 0) return;
+    swapStopWithDestination(stops.length - 1);
+    clearRoutes();
+  };
+
   const applyPlace = useCallback((place, field) => {
     if (typeof field === "string" && field.startsWith("stop:")) {
       const id = field.slice(5);
@@ -177,16 +223,20 @@ export default function HomeMapScreen({ navigation, route }) {
     }
   }, [from, to, stops, mapReady, travelMode]);
 
-  // Picking a favorite on the Saved Places screen navigates back here with
-  // these params - land it in the requested field (defaulting to To, since
-  // "where do I want to go" is the far more common reason to pick a saved
-  // place) and clear the params so it doesn't re-apply on a later revisit.
+  // Picking a favorite or frequent place on the Saved Places screen
+  // navigates back here with these params - land it wherever the cursor
+  // was last (From, a specific stop, or To), the same way typing a search
+  // result does. activeField survives the trip to Saved Places and back
+  // since this screen stays mounted underneath it, so it still reflects
+  // whichever field was focused right before the user left. Only when
+  // nothing was focused (e.g. they tapped "Places" without touching a
+  // field first) does this fall back to To, the more common target.
   useEffect(() => {
     if (route?.params?.selectedPlace) {
-      applyPlace(route.params.selectedPlace, route.params.selectedField || FIELD_TO);
-      navigation.setParams({ selectedPlace: undefined, selectedField: undefined });
+      applyPlace(route.params.selectedPlace, activeField || FIELD_TO);
+      navigation.setParams({ selectedPlace: undefined });
     }
-  }, [route?.params?.selectedPlace, route?.params?.selectedField, applyPlace, navigation]);
+  }, [route?.params?.selectedPlace, applyPlace, navigation, activeField]);
 
   const useCurrentLocationAsFrom = async () => {
     try {
@@ -483,6 +533,18 @@ export default function HomeMapScreen({ navigation, route }) {
                 onChangeText={(t) => onChangeStopText(stop.id, t)}
                 onFocus={() => setActiveField(stopField(stop.id))}
               />
+              <View style={styles.reorderBtns}>
+                <TouchableOpacity
+                  style={[styles.reorderBtn, idx === 0 && styles.reorderBtnDisabled]}
+                  disabled={idx === 0}
+                  onPress={() => moveStopUp(idx)}
+                >
+                  <Text style={styles.reorderBtnText}>▲</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.reorderBtn} onPress={() => moveStopDown(idx)}>
+                  <Text style={styles.reorderBtnText}>▼</Text>
+                </TouchableOpacity>
+              </View>
               <TouchableOpacity style={styles.smallBtn} onPress={() => removeStop(stop.id)}>
                 <Text style={styles.smallBtnText}>✕</Text>
               </TouchableOpacity>
@@ -497,6 +559,11 @@ export default function HomeMapScreen({ navigation, route }) {
               onChangeText={onChangeToText}
               onFocus={() => setActiveField(FIELD_TO)}
             />
+            {stops.length > 0 && (
+              <TouchableOpacity style={styles.reorderBtn} onPress={moveDestinationUp}>
+                <Text style={styles.reorderBtnText}>▲</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={styles.smallBtn} onPress={swapFromTo}>
               <Text style={styles.smallBtnText}>Swap</Text>
             </TouchableOpacity>
@@ -669,6 +736,13 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center", marginRight: 6,
   },
   stopBadgeText: { color: "#fff", fontSize: 10, fontWeight: "800" },
+  reorderBtns: { flexDirection: "row", marginRight: 4 },
+  reorderBtn: {
+    paddingHorizontal: 6, paddingVertical: 4, backgroundColor: "#F3F5F6",
+    borderRadius: 6, marginLeft: 3,
+  },
+  reorderBtnDisabled: { opacity: 0.3 },
+  reorderBtnText: { color: "#0F5F82", fontSize: 10, fontWeight: "800" },
   addStopRow: { alignSelf: "flex-start", paddingVertical: 4, paddingHorizontal: 2 },
   addStopText: { color: "#0A847A", fontSize: 12, fontWeight: "700" },
   resetRow: { alignSelf: "flex-end", marginBottom: 2 },

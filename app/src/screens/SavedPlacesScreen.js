@@ -35,7 +35,10 @@ export default function SavedPlacesScreen({ navigation }) {
   // destination - the same "pick a place, go there" flow Google Maps uses,
   // rather than requiring a separate "use this" step.
   const selectPlace = (item) => {
-    navigation.navigate("Home", { selectedPlace: item, selectedField: "to" });
+    // Which field it lands in (From, a stop, or To) is decided on the Home
+    // screen based on whichever field was last focused there - this just
+    // hands the place back.
+    navigation.navigate("Home", { selectedPlace: item });
   };
 
   const onRemove = (id) => {
@@ -73,7 +76,10 @@ export default function SavedPlacesScreen({ navigation }) {
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <Text style={styles.sectionTitle}>★ Favorite places</Text>
-      <Text style={styles.emptyText}>Tap a place to set it as your destination.</Text>
+      <Text style={styles.emptyText}>
+        Tap a place to add it wherever you were last editing on the map (From, a stop, or To) -
+        defaults to To if nothing was focused.
+      </Text>
       {favorites.length === 0 && <Text style={styles.emptyText}>No favorites saved yet. Save a place from the map screen.</Text>}
       <FlatList
         data={favorites}
@@ -117,7 +123,7 @@ export default function SavedPlacesScreen({ navigation }) {
           </TouchableOpacity>
         )}
       </View>
-      <Text style={styles.emptyText}>Learned automatically from places you search or pin - tap one to set it as your destination.</Text>
+      <Text style={styles.emptyText}>Learned automatically from places you search or pin - tap one to add it wherever you were last editing.</Text>
       <FlatList
         data={frequent}
         keyExtractor={(item) => item.id}

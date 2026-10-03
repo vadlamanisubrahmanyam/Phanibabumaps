@@ -133,7 +133,21 @@ has a value — clears both fields, drops any route options, and clears the
 pins/route off the map, without touching your selected travel mode or toll
 preference.
 
-### Stops, navigation marker, compass & smarter rerouting (latest)
+### Reorderable stops & cursor-aware favorites (latest)
+- **Move stops, and move a stop into the destination slot, like Google** —
+  each stop now has ▲▼ buttons to swap it with its neighbor; the first
+  stop's ▲ is disabled (From is a fixed starting point, not reorderable),
+  and the last stop's ▼ swaps it with the destination itself — so a
+  waypoint can become the new To, and the old To slides back to being the
+  last stop. The To row gets a matching ▲ (shown whenever there's at least
+  one stop) that does the same swap from the other direction.
+- **Favorites/frequent places now go wherever you were last editing** —
+  previously they always landed in To. Now, if you tap into From, a
+  specific stop, or To before opening Saved Places, picking a place there
+  sends it back to that exact field; only when nothing was focused does it
+  default to To.
+
+### Stops, navigation marker, compass & smarter rerouting
 - **Add stops** — an "Add stop" link under the To field adds up to 3
   intermediate stops (each with the same search box), shown as numbered
   orange markers on the map; also reachable by tapping the map with no
