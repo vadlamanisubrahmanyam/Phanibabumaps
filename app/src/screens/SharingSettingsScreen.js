@@ -22,6 +22,7 @@ import {
   setDisplayName as saveDisplayName,
   subscribeToCircleMembers,
   getOrCreateMemberId,
+  isFirebaseConfigured,
 } from "../services/firebase";
 import { CIRCLE_ID } from "../services/firebaseConfig";
 
@@ -50,6 +51,14 @@ export default function SharingSettingsScreen() {
   const onToggleSharing = async (value) => {
     if (value) {
       const result = await startSharing();
+      if (result.stage === "notConfigured") {
+        setSharing(false);
+        Alert.alert(
+          "Firebase not set up yet",
+          "Family sharing needs your free Firebase project details in src/services/firebaseConfig.js. See README section 2.1, then rebuild the app."
+        );
+        return;
+      }
       if (!result.granted) {
         setSharing(false);
         Alert.alert(
@@ -90,6 +99,16 @@ export default function SharingSettingsScreen() {
     <SafeAreaView style={styles.container} edges={["top"]}>
       <Text style={styles.title}>Family location sharing</Text>
       <Text style={styles.subtitle}>Circle: {CIRCLE_ID}</Text>
+
+      {!isFirebaseConfigured && (
+        <View style={styles.warnCard}>
+          <Text style={styles.warnTitle}>Sharing is not set up in this build</Text>
+          <Text style={styles.warnText}>
+            Add your free Firebase project's web config to src/services/firebaseConfig.js (README §2.1) and rebuild.
+            Until then nothing is sent and family members can't be shown.
+          </Text>
+        </View>
+      )}
 
       <View style={styles.card}>
         <Text style={styles.label}>Your name (shown to family)</Text>
@@ -146,6 +165,9 @@ const styles = StyleSheet.create({
   title: { fontSize: 20, fontWeight: "700", color: "#0F5F82", marginTop: 12 },
   subtitle: { fontSize: 12, color: "#888", marginBottom: 12 },
   card: { backgroundColor: "#F7FAFA", borderRadius: 12, padding: 14, marginBottom: 12 },
+  warnCard: { backgroundColor: "#FFF6DA", borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: "#F0DFA6" },
+  warnTitle: { fontSize: 13, fontWeight: "800", color: "#7A5A00" },
+  warnText: { fontSize: 12, color: "#7A5A00", marginTop: 4, lineHeight: 17 },
   label: { fontSize: 14, fontWeight: "600", color: "#222" },
   helperText: { fontSize: 12, color: "#888", marginTop: 4 },
   nameInput: { borderBottomWidth: 1, borderBottomColor: "#0A847A", paddingVertical: 6, marginTop: 6, fontSize: 15 },

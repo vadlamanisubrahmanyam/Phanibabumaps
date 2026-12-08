@@ -72,6 +72,23 @@ function buildHtml(tomtomKey) {
       });
     }
 
+    // Labels come from OSM search results and from family members' own
+    // display names in Firestore - never inject them into popups as HTML.
+    function esc(text) {
+      return String(text == null ? '' : text).replace(/[&<>"']/g, function(c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    function timeAgo(ms) {
+      if (!ms) return '';
+      const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (s < 60) return 'just now';
+      if (s < 3600) return Math.floor(s / 60) + ' min ago';
+      if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+      return Math.floor(s / 86400) + ' d ago';
+    }
+
     function post(msg) {
       window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(msg));
     }
@@ -98,12 +115,12 @@ function buildHtml(tomtomKey) {
       (waypoints || []).forEach(function(w, i) {
         if (!w) return;
         waypointMarkers.push(L.marker([w.lat, w.lng], { icon: stopIcon(i + 1) }).addTo(map)
-          .bindPopup('Stop ' + (i + 1) + ': ' + (w.label || '')));
+          .bindPopup('Stop ' + (i + 1) + ': ' + esc(w.label)));
         bounds.push([w.lat, w.lng]);
       });
       if (from) {
         fromMarker = L.marker([from.lat, from.lng], { icon: pinIcon('#0F5F82') }).addTo(map)
-          .bindPopup(from.label || 'From');
+          .bindPopup(esc(from.label || 'From'));
         bounds.push([from.lat, from.lng]);
       }
       if (to) {
@@ -113,7 +130,7 @@ function buildHtml(tomtomKey) {
         const color = mode ? (ROUTE_COLORS[mode] || '#FFCD3C') : '#FFCD3C';
         const emoji = mode ? (MODE_EMOJI[mode] || '') : '';
         toMarker = L.marker([to.lat, to.lng], { icon: pinIcon(color) }).addTo(map)
-          .bindPopup((emoji ? emoji + ' ' : '') + (to.label || 'To'));
+          .bindPopup((emoji ? emoji + ' ' : '') + esc(to.label || 'To'));
         bounds.push([to.lat, to.lng]);
       }
       if (bounds.length >= 2) map.fitBounds(bounds, { padding: [60, 60] });
@@ -197,15 +214,21 @@ function buildHtml(tomtomKey) {
       if (opts.center) map.setView([lat, lng], opts.zoom || map.getZoom());
     }
 
+    function memberPopup(member) {
+      const ago = timeAgo(member.updatedAt);
+      return '<b>' + esc(member.name || 'Family member') + '</b>'
+        + (ago ? '<br><span style="color:#777;font-size:11px;">Updated ' + ago + '</span>' : '');
+    }
+
     function upsertMember(member) {
       const existing = memberMarkers[member.id];
       const latlng = [member.lat, member.lng];
       if (existing) {
         existing.setLatLng(latlng);
-        existing.setPopupContent(member.name || 'Family member');
+        existing.setPopupContent(memberPopup(member));
       } else {
         const m = L.marker(latlng, { icon: pinIcon('#D64545') }).addTo(map)
-          .bindPopup(member.name || 'Family member');
+          .bindPopup(memberPopup(member));
         memberMarkers[member.id] = m;
       }
     }
@@ -273,7 +296,7 @@ function buildHtml(tomtomKey) {
  *   { type: 'clearRoute' }
  *   { type: 'setRouteOptions', routes: [...], selectedId }      - multi-route preview (route picker)
  *   { type: 'clearRouteOptions' }
- *   { type: 'syncMembers', members: [{id,name,lat,lng}, ...] }
+ *   { type: 'syncMembers', members: [{id,name,lat,lng,updatedAt?}, ...] }
  *   { type: 'centerOn', lat, lng, zoom }
  *   { type: 'setBaseLayer', layer: 'Street' | 'Terrain' | 'Cycle' }
  *   { type: 'setTrafficVisible', visible }

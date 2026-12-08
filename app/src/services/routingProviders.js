@@ -2,6 +2,7 @@ import { TOMTOM_API_KEY, ORS_API_KEY } from "./mapProvidersConfig";
 import { TRAVEL_MODES } from "./geocoding";
 
 const OSRM_BASE = "https://router.project-osrm.org";
+const OSRM_FOOT_BASE = "https://routing.openstreetmap.de/routed-foot";
 const ORS_BASE = "https://api.openrouteservice.org";
 const TOMTOM_BASE = "https://api.tomtom.com/routing/1";
 
@@ -36,7 +37,7 @@ function adjustFreeFlowDuration(seconds, mode) {
  * A normalized route option looks like:
  * {
  *   id, label,              // e.g. "Fastest", "No tolls", "Alternate 1"
- *   provider,               // 'tomtom' | 'ors' | 'osrm'
+ *   provider,               // 'tomtom' | 'ors' | 'osrm' | 'osrm-foot'
  *   points,                 // [[lat,lng], ...]
  *   distanceMeters, durationSeconds,
  *   durationTypicalSeconds, // no-traffic baseline, TomTom only
@@ -257,50 +258,87 @@ async function getOrsRoutes(from, to, mode, { avoidTolls, waypoints } = {}) {
 // single flaky provider never fully breaks routing.
 // ---------------------------------------------------------------------------
 
-const MANEUVER_WORDS = {
-  "turn-uturn": "Make a U-turn",
-  "turn-sharp right": "Turn sharp right",
-  "turn-right": "Turn right",
-  "turn-slight right": "Turn slight right",
-  "turn-straight": "Continue straight",
-  "turn-slight left": "Turn slight left",
-  "turn-left": "Turn left",
-  "turn-sharp left": "Turn sharp left",
-  "new name-straight": "Continue",
-  "depart-": "Head out",
-  "arrive-": "You have arrived",
-  "merge-": "Merge",
-  "on ramp-": "Take the ramp",
-  "off ramp-": "Take the exit",
-  "fork-": "Keep to the fork",
-  "end of road-": "At the end of the road, turn",
-  "roundabout-": "At the roundabout, take the exit",
+const TURN_WORDS = {
+  uturn: "make a U-turn",
+  "sharp right": "turn sharp right",
+  right: "turn right",
+  "slight right": "turn slightly right",
+  straight: "continue straight",
+  "slight left": "turn slightly left",
+  left: "turn left",
+  "sharp left": "turn sharp left",
 };
 
-function formatOsrmStep(step) {
-  const key = `${step.maneuver.type}-${step.maneuver.modifier || ""}`;
-  const base = MANEUVER_WORDS[key] || MANEUVER_WORDS[`${step.maneuver.type}-`] || "Continue";
-  return step.name ? `${base} onto ${step.name}` : base;
+function ordinal(n) {
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th";
+  return `${n}${suffix}`;
 }
 
-async function osrmRequest(from, to, waypoints = []) {
+function capitalize(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function sideWord(modifier) {
+  if (modifier?.includes("left")) return "left";
+  if (modifier?.includes("right")) return "right";
+  return null;
+}
+
+// Turns an OSRM step/maneuver into a readable (and speakable) instruction.
+// Keeps the left/right modifier for every maneuver type, says which exit to
+// take at roundabouts, and names intermediate stops instead of announcing
+// "you have arrived" at each one.
+function formatOsrmStep(step, { legIndex = 0, isLastLeg = true } = {}) {
+  const { type, modifier, exit } = step.maneuver;
+  const onto = step.name ? ` onto ${step.name}` : "";
+  const turn = TURN_WORDS[modifier];
+  const side = sideWord(modifier);
+  switch (type) {
+    case "depart":
+      return `Head out${onto}`;
+    case "arrive":
+      return isLastLeg ? "Arrive at your destination" : `Arrive at stop ${legIndex + 1}`;
+    case "roundabout":
+    case "rotary":
+      return exit ? `At the roundabout, take the ${ordinal(exit)} exit${onto}` : `Enter the roundabout${onto}`;
+    case "exit roundabout":
+    case "exit rotary":
+      return `Exit the roundabout${onto}`;
+    case "end of road":
+      return `At the end of the road, ${turn || "turn"}${onto}`;
+    case "fork":
+      return `At the fork, ${side ? `keep ${side}` : "continue"}${onto}`;
+    case "merge":
+      return `Merge${side ? ` ${side}` : ""}${onto}`;
+    case "on ramp":
+      return `Take the ramp${side ? ` on the ${side}` : ""}${onto}`;
+    case "off ramp":
+      return `Take the exit${side ? ` on the ${side}` : ""}${onto}`;
+    default:
+      // "turn", "new name", "continue", "roundabout turn", "notification"...
+      return turn && modifier !== "straight" ? `${capitalize(turn)}${onto}` : `Continue${onto}`;
+  }
+}
+
+async function osrmRequest(from, to, waypoints = [], base = OSRM_BASE) {
   const coords = [from, ...waypoints, to].map((p) => `${p.lng},${p.lat}`).join(";");
   // OSRM can't return alternatives when there are intermediate stops.
   const alternatives = waypoints.length ? "false" : "true";
-  const url = `${OSRM_BASE}/route/v1/driving/${coords}?alternatives=${alternatives}&steps=true&geometries=geojson&overview=full`;
+  const url = `${base}/route/v1/driving/${coords}?alternatives=${alternatives}&steps=true&geometries=geojson&overview=full`;
   const data = await fetchJsonWithRetry(url, undefined, 1);
   if (!data.routes || data.routes.length === 0) throw new Error("No route found");
   return data.routes;
 }
 
-function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
+function normalizeOsrmRoute(route, label, mode, { approximated = false, provider = "osrm" } = {}) {
   const points = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
   const steps = [];
   let offset = 0;
-  route.legs.forEach((leg) => {
+  route.legs.forEach((leg, legIndex) => {
+    const isLastLeg = legIndex === route.legs.length - 1;
     leg.steps.forEach((step) => {
       steps.push({
-        text: formatOsrmStep(step),
+        text: formatOsrmStep(step, { legIndex, isLastLeg }),
         offsetMeters: offset,
         point: step.maneuver.location ? [step.maneuver.location[1], step.maneuver.location[0]] : null,
       });
@@ -308,9 +346,9 @@ function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
     });
   });
   return {
-    id: `osrm-${label}`,
+    id: `${provider}-${label}`,
     label,
-    provider: "osrm",
+    provider,
     mode,
     points,
     distanceMeters: route.distance,
@@ -326,6 +364,20 @@ function normalizeOsrmRoute(route, label, mode, { approximated = false } = {}) {
 }
 
 async function getOsrmRoutes(from, to, mode, { waypoints } = {}) {
+  if (mode === TRAVEL_MODES.WALKING) {
+    // The OSRM demo server only has a car profile. FOSSGIS runs a free,
+    // keyless OSRM instance with a real pedestrian profile (footpaths,
+    // shortcuts, no one-way restrictions), so walking tries that first and
+    // only falls back to the driving route if it is unreachable.
+    try {
+      const walk = await osrmRequest(from, to, waypoints, OSRM_FOOT_BASE);
+      return walk.map((r, i) =>
+        normalizeOsrmRoute(r, i === 0 ? "Fastest" : `Alternate ${i}`, mode, { provider: "osrm-foot" })
+      );
+    } catch (e) {
+      console.warn("OSRM foot router failed, using driving route", e?.message);
+    }
+  }
   const approximated = mode === TRAVEL_MODES.WALKING;
   const routes = await osrmRequest(from, to, waypoints);
   return routes.map((r, i) =>

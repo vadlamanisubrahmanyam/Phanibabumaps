@@ -6,6 +6,7 @@ import {
   getDisplayName,
   pushLocationUpdate,
   setSharingPaused,
+  isFirebaseConfigured,
 } from "./firebase";
 
 export const LOCATION_TASK_NAME = "pbm-background-location-task";
@@ -61,6 +62,7 @@ export async function requestLocationPermissions() {
 }
 
 export async function startSharing() {
+  if (!isFirebaseConfigured) return { granted: false, stage: "notConfigured" };
   const perms = await requestLocationPermissions();
   if (!perms.granted) return perms;
 

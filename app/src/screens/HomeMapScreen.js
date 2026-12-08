@@ -41,6 +41,13 @@ function formatDuration(seconds) {
   if (mins < 60) return `${mins} min`;
   return `${Math.floor(mins / 60)} hr ${mins % 60} min`;
 }
+// Arrival time if leaving now, e.g. "5:42 PM".
+function formatClock(secondsFromNow) {
+  const d = new Date(Date.now() + Math.max(0, secondsFromNow) * 1000);
+  const h = d.getHours();
+  const m = d.getMinutes();
+  return `${h % 12 || 12}:${m < 10 ? "0" : ""}${m} ${h < 12 ? "AM" : "PM"}`;
+}
 
 export default function HomeMapScreen({ navigation, route }) {
   const mapRef = useRef(null);
@@ -66,6 +73,7 @@ export default function HomeMapScreen({ navigation, route }) {
   const [myLocation, setMyLocation] = useState(null); // for search proximity bias
 
   const searchTimer = useRef(null);
+  const searchSeq = useRef(0); // ignores late answers to an older query
 
   useEffect(() => {
     getFrequentPlaces().then(setFrequentPlaces);
@@ -84,7 +92,13 @@ export default function HomeMapScreen({ navigation, route }) {
       if (!mapRef.current) return;
       const payload = members
         .filter((m) => typeof m.lat === "number" && typeof m.lng === "number" && !m.paused)
-        .map((m) => ({ id: m.id, name: m.name, lat: m.lat, lng: m.lng }));
+        .map((m) => ({
+          id: m.id,
+          name: m.name,
+          lat: m.lat,
+          lng: m.lng,
+          updatedAt: m.updatedAt?.toMillis?.() ?? (typeof m.updatedAt === "number" ? m.updatedAt : null),
+        }));
       mapRef.current.postMessage(JSON.stringify({ type: "syncMembers", members: payload }));
     });
     return unsub;
@@ -93,19 +107,23 @@ export default function HomeMapScreen({ navigation, route }) {
   const runSearch = useCallback(
     (text) => {
       if (searchTimer.current) clearTimeout(searchTimer.current);
+      const seq = ++searchSeq.current;
       if (!text || text.trim().length < 2) {
         setResults([]);
+        setSearching(false);
         return;
       }
       searchTimer.current = setTimeout(async () => {
         setSearching(true);
         try {
           const found = await searchPlaces(text, { near: myLocation });
-          setResults(found);
+          // A slow reply for "hyd" must not replace results already shown
+          // for "hyderabad central".
+          if (seq === searchSeq.current) setResults(found);
         } catch (e) {
           console.warn("search failed", e?.message);
         } finally {
-          setSearching(false);
+          if (seq === searchSeq.current) setSearching(false);
         }
       }, 350); // debounce so Nominatim isn't hit on every keystroke
     },
@@ -635,6 +653,7 @@ export default function HomeMapScreen({ navigation, route }) {
                   <Text style={[styles.routeCardMeta, selected && styles.routeCardMetaSelected]}>
                     {formatDuration(item.durationSeconds)} · {(item.distanceMeters / 1000).toFixed(1)} km
                   </Text>
+                  <Text style={styles.routeCardArrive}>Arrive {formatClock(item.durationSeconds)}</Text>
                   {item.trafficDelaySeconds > 60 && (
                     <Text style={styles.routeCardDelay}>+{Math.round(item.trafficDelaySeconds / 60)} min traffic</Text>
                   )}
@@ -824,6 +843,7 @@ const styles = StyleSheet.create({
   routeCardLabelSelected: { color: "#0A847A" },
   routeCardMeta: { fontSize: 11, color: "#555", marginTop: 2 },
   routeCardMetaSelected: { color: "#0A847A" },
+  routeCardArrive: { fontSize: 10, color: "#777", marginTop: 1 },
   routeCardDelay: { fontSize: 10, color: "#D64545", fontWeight: "700", marginTop: 2 },
   routeCardNote: { fontSize: 9, color: "#999", marginTop: 2, fontStyle: "italic" },
   fewOptionsHint: { fontSize: 10, color: "#888", paddingHorizontal: 14, paddingTop: 6, lineHeight: 14 },

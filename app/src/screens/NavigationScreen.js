@@ -7,6 +7,7 @@ import {
   Alert,
   FlatList,
   ActivityIndicator,
+  Share,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Location from "expo-location";
@@ -41,7 +42,16 @@ const BETTER_ROUTE_SNOOZE_MS = 180000;
 
 const ARRIVAL_METERS = 25;
 const STOP_REACHED_METERS = 40;
-const STEP_LOOKAHEAD_METERS = 15;
+// A maneuver counts as passed once we are this far beyond its point; the
+// banner and voice then move on to the next one.
+const STEP_PASSED_METERS = 10;
+// Voice prompts before each maneuver: an early heads-up ("In 300 meters,
+// turn left") and a final one just before the turn.
+const VOICE_PROMPT_METERS = {
+  car: { far: 400, near: 70 },
+  twowheeler: { far: 300, near: 50 },
+  walking: { far: 80, near: 20 },
+};
 const MOVING_SPEED_MS = 2; // above this, GPS course is a better heading than the compass
 
 function formatDuration(seconds) {
@@ -52,6 +62,25 @@ function formatDuration(seconds) {
 function formatDistance(meters) {
   if (meters < 950) return `${Math.round(meters / 10) * 10} m`;
   return `${(meters / 1000).toFixed(1)} km`;
+}
+function spokenDistance(meters) {
+  if (meters < 1000) return `${Math.max(50, Math.round(meters / 50) * 50)} meters`;
+  const km = Math.round(meters / 100) / 10;
+  return km === 1 ? "1 kilometer" : `${km} kilometers`;
+}
+function lowerFirst(text) {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+function isArrivalStep(text) {
+  return /^(arrive|you have arrived|you will arrive)/i.test(text || "");
+}
+// Wall-clock arrival time, e.g. "5:42 PM". Formatted by hand so it doesn't
+// depend on the Intl support of the JS engine.
+function formatClock(secondsFromNow) {
+  const d = new Date(Date.now() + Math.max(0, secondsFromNow) * 1000);
+  const h = d.getHours();
+  const m = d.getMinutes();
+  return `${h % 12 || 12}:${m < 10 ? "0" : ""}${m} ${h < 12 ? "AM" : "PM"}`;
 }
 const CARDINALS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 function cardinal(deg) {
@@ -95,6 +124,7 @@ export default function NavigationScreen({ route, navigation }) {
   const [stepIndex, setStepIndex] = useState(0);
   const [remainingMeters, setRemainingMeters] = useState(activeRoute?.distanceMeters || 0);
   const [remainingSeconds, setRemainingSeconds] = useState(activeRoute?.durationSeconds || 0);
+  const [traveledMeters, setTraveledMeters] = useState(0);
   const [recalculating, setRecalculating] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
   const [showAlternates, setShowAlternates] = useState(false);
@@ -111,7 +141,7 @@ export default function NavigationScreen({ route, navigation }) {
   const headingWatchRef = useRef(null);
   const offRouteStrikesRef = useRef(0);
   const wrongWayStrikesRef = useRef(0);
-  const lastAnnouncedStepRef = useRef(-1);
+  const announcedRef = useRef(new Set()); // "<step>:far" / "<step>:near" / "<step>:cont" already spoken
   const totalMetersRef = useRef(totalRouteLengthMeters(activeRoute?.points || []));
   const lastPositionRef = useRef(null); // { lat, lng, speed, course, accuracy }
   const deviceHeadingRef = useRef(null);
@@ -144,8 +174,9 @@ export default function NavigationScreen({ route, navigation }) {
     totalMetersRef.current = totalRouteLengthMeters(activeRoute?.points || []);
     offRouteStrikesRef.current = 0;
     wrongWayStrikesRef.current = 0;
-    lastAnnouncedStepRef.current = -1;
+    announcedRef.current = new Set();
     setStepIndex(0);
+    setTraveledMeters(0);
     if (activeRoute) {
       setRemainingMeters(activeRoute.distanceMeters);
       setRemainingSeconds(activeRoute.durationSeconds);
@@ -397,18 +428,41 @@ export default function NavigationScreen({ route, navigation }) {
       const remainingSec = Math.max(0, activeRoute.durationSeconds * (remaining / (total || 1)));
       setRemainingMeters(remaining);
       setRemainingSeconds(remainingSec);
+      setTraveledMeters(traveled);
       remainingSecondsRef.current = remainingSec;
 
+      // The banner and voice always describe the NEXT maneuver ahead (the
+      // first one whose point we haven't passed yet), with the distance to
+      // it - not the one just completed.
       const steps = activeRoute.steps || [];
       if (steps.length) {
-        let idx = 0;
-        for (let i = 0; i < steps.length; i++) {
-          if (traveled + STEP_LOOKAHEAD_METERS >= steps[i].offsetMeters) idx = i;
-        }
+        let idx = steps.findIndex((st) => st.offsetMeters > traveled + STEP_PASSED_METERS);
+        if (idx < 0) idx = steps.length - 1;
         if (idx !== stepIndex) setStepIndex(idx);
-        if (idx !== lastAnnouncedStepRef.current) {
-          lastAnnouncedStepRef.current = idx;
-          speak(steps[idx].text);
+
+        const step = steps[idx];
+        const dist = Math.max(0, step.offsetMeters - traveled);
+        const prompts = VOICE_PROMPT_METERS[mode] || VOICE_PROMPT_METERS.car;
+        const said = announcedRef.current;
+        const arrival = isArrivalStep(step.text);
+        if (dist <= prompts.near) {
+          // Arrival itself is announced by the stop/destination checks above.
+          if (!said.has(`${idx}:near`) && !arrival) speak(step.text);
+          said.add(`${idx}:near`);
+          said.add(`${idx}:far`);
+          said.add(`${idx}:cont`);
+        } else if (dist <= prompts.far) {
+          if (!said.has(`${idx}:far`)) {
+            const text = arrival ? step.text.replace(/^you have arrived/i, "you will arrive") : step.text;
+            speak(`In ${spokenDistance(dist)}, ${lowerFirst(text)}`);
+          }
+          said.add(`${idx}:far`);
+          said.add(`${idx}:cont`);
+        } else if (!said.has(`${idx}:cont`)) {
+          // Next maneuver is far off: one "Continue for 2 kilometers" so the
+          // driver knows guidance is still running.
+          said.add(`${idx}:cont`);
+          speak(`Continue for ${spokenDistance(dist)}`);
         }
       }
 
@@ -510,6 +564,22 @@ export default function NavigationScreen({ route, navigation }) {
     } catch (e) {}
   };
 
+  const shareEta = () => {
+    const p = lastPositionRef.current;
+    const where = destination?.label || "my destination";
+    const lines = [
+      `I'm on my way to ${where}. Arriving around ${formatClock(remainingSeconds)} ` +
+        `(${formatDuration(remainingSeconds)}, ${formatDistance(remainingMeters)} to go).`,
+    ];
+    if (p) {
+      const lat = p.lat.toFixed(5);
+      const lng = p.lng.toFixed(5);
+      lines.push(`I'm here now: https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=16/${lat}/${lng}`);
+    }
+    lines.push("- sent from PhaniBabuMaps");
+    Share.share({ message: lines.join("\n") }).catch(() => {});
+  };
+
   const recenter = () => {
     setFollowing(true);
     postMyLocation({ center: true, zoom: 17 });
@@ -523,7 +593,7 @@ export default function NavigationScreen({ route, navigation }) {
   };
 
   const currentStep = activeRoute?.steps?.[stepIndex];
-  const traveledSoFar = activeRoute ? activeRoute.distanceMeters - remainingMeters : 0;
+  const toNextStepMeters = currentStep ? Math.max(0, currentStep.offsetMeters - traveledMeters) : 0;
   const trafficDelayMin =
     activeRoute?.trafficDelaySeconds > 60 ? Math.round(activeRoute.trafficDelaySeconds / 60) : 0;
   const nextStopIndex = stops.findIndex((_, i) => !visitedStopsRef.current.has(i));
@@ -548,7 +618,7 @@ export default function NavigationScreen({ route, navigation }) {
             <View style={styles.instructionMetaRow}>
               {currentStep && (
                 <Text style={styles.instructionMeta}>
-                  in {formatDistance(Math.max(0, currentStep.offsetMeters - traveledSoFar))}
+                  in {formatDistance(toNextStepMeters)}
                 </Text>
               )}
               {trafficDelayMin > 0 && <Text style={styles.trafficNote}>🚦 +{trafficDelayMin} min traffic</Text>}
@@ -653,11 +723,17 @@ export default function NavigationScreen({ route, navigation }) {
       <View style={styles.bottomBar}>
         <View>
           <Text style={styles.etaText}>{formatDuration(remainingSeconds)}</Text>
-          <Text style={styles.etaSub}>{formatDistance(remainingMeters)} remaining</Text>
+          <Text style={styles.etaSub}>
+            {formatDistance(remainingMeters)} · arrive {formatClock(remainingSeconds)}
+          </Text>
         </View>
-        {arrived && (
+        {arrived ? (
           <TouchableOpacity style={styles.doneBtn} onPress={exitNavigation}>
             <Text style={styles.doneBtnText}>Done</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity style={styles.shareBtn} onPress={shareEta}>
+            <Text style={styles.shareBtnText}>📤 Share ETA</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -761,4 +837,6 @@ const styles = StyleSheet.create({
   etaSub: { fontSize: 12, color: "#777" },
   doneBtn: { backgroundColor: "#0A847A", paddingHorizontal: 20, paddingVertical: 10, borderRadius: 10 },
   doneBtnText: { color: "#fff", fontWeight: "800" },
+  shareBtn: { backgroundColor: "#EAF3F2", paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 },
+  shareBtnText: { color: "#0A847A", fontWeight: "800", fontSize: 13 },
 });

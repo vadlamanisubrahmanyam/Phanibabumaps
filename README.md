@@ -127,6 +127,27 @@ keep tracking (see §6).
 
 ## 5. What's new: routing, navigation, current location, bike/walk map
 
+### Build 8 — review fixes, voice guidance, arrival time & Share ETA (latest)
+- **Turn-by-turn now looks ahead** — the banner used to show the maneuver
+  you had just *passed* ("in 0 m"), and the voice only spoke a turn ~15 m
+  before it. It now shows the **next** maneuver with the real distance, and
+  the voice gives an early prompt ("In 300 meters, turn left onto Main
+  Road" — 400 m car / 300 m 2-wheeler / 80 m walking), a final prompt just
+  before the turn, and a "Continue for 2 kilometers" on long stretches.
+- **Arrival time** — route cards and the navigation bar show "Arrive 5:42 PM".
+- **Share ETA** — a button in navigation opens the share sheet (WhatsApp,
+  SMS…) with your destination, arrival time and a map link to where you are.
+  No Firebase needed.
+- **Real walking routes without a key** — if TomTom/OpenRouteService aren't
+  available, walking uses the free FOSSGIS foot router instead of a driving
+  route. Keyless directions also keep left/right on every maneuver, name the
+  roundabout exit, and say "Arrive at stop 1" for intermediate stops.
+- **Fixes** — a slow search reply can no longer overwrite newer results;
+  place and family-member names are HTML-escaped in map popups; family
+  popups show "Updated 3 min ago"; and with the placeholder Firebase config
+  the Sharing screen now says sharing isn't set up instead of running a
+  background service that sends nothing.
+
 ### Reset button
 A "✕ Reset From/To" link appears above the From/To fields whenever either
 has a value — clears both fields, drops any route options, and clears the

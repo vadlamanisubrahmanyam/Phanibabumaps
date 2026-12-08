@@ -10,11 +10,25 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { firebaseConfig, CIRCLE_ID } from "./firebaseConfig";
 
-function getFirebaseApp() {
-  return getApps().length ? getApp() : initializeApp(firebaseConfig);
-}
+/**
+ * True once firebaseConfig.js holds a real project's values instead of the
+ * "YOUR_..." placeholders. Until then every sharing call below is a no-op,
+ * so the app never runs a background location service that can't deliver
+ * anything.
+ */
+export const isFirebaseConfigured = [firebaseConfig.apiKey, firebaseConfig.projectId, firebaseConfig.appId].every(
+  (v) => typeof v === "string" && v.length > 0 && !v.startsWith("YOUR_")
+);
 
-const db = getFirestore(getFirebaseApp());
+let db = null;
+function getDb() {
+  if (!isFirebaseConfigured) return null;
+  if (!db) {
+    const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+    db = getFirestore(app);
+  }
+  return db;
+}
 
 const DEVICE_ID_KEY = "pbm:deviceMemberId";
 const DEVICE_NAME_KEY = "pbm:memberDisplayName";
@@ -42,7 +56,7 @@ export async function setDisplayName(name) {
 }
 
 function memberDocRef(memberId) {
-  return doc(collection(db, "circles", CIRCLE_ID, "members"), memberId);
+  return doc(collection(getDb(), "circles", CIRCLE_ID, "members"), memberId);
 }
 
 /**
@@ -50,6 +64,7 @@ function memberDocRef(memberId) {
  * repeatedly by the background location task while sharing is turned on.
  */
 export async function pushLocationUpdate(memberId, displayName, { latitude, longitude, accuracy, battery }) {
+  if (!isFirebaseConfigured) return;
   try {
     await setDoc(
       memberDocRef(memberId),
@@ -72,6 +87,7 @@ export async function pushLocationUpdate(memberId, displayName, { latitude, long
 }
 
 export async function setSharingPaused(memberId, paused) {
+  if (!isFirebaseConfigured) return;
   try {
     await setDoc(memberDocRef(memberId), { paused }, { merge: true });
   } catch (e) {
@@ -84,7 +100,8 @@ export async function setSharingPaused(memberId, paused) {
  * Returns an unsubscribe function.
  */
 export function subscribeToCircleMembers(onChange) {
-  const colRef = collection(db, "circles", CIRCLE_ID, "members");
+  if (!isFirebaseConfigured) return () => {};
+  const colRef = collection(getDb(), "circles", CIRCLE_ID, "members");
   return onSnapshot(
     colRef,
     (snapshot) => {
